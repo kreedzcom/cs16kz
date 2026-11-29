@@ -10,8 +10,23 @@ public plugin_init()
     server_print("[KZ-E2E] READY");
 }
 
+public kz_api_map_approval_changed(bool:approved)
+{
+    if (approved != kz_api_is_map_approved())
+    {
+        server_print("[KZ-E2E] BSP approval FAIL native");
+        return;
+    }
+    server_print("[KZ-E2E] BSP %s", approved ? "approved" : "revoked");
+}
+
 public request_initial()
 {
+    if (kz_api_is_map_approved())
+    {
+        server_print("[KZ-E2E] initial FAIL native");
+        return;
+    }
     if (!kz_api_get_map_details("kz_e2e_first", "check_initial"))
         server_print("[KZ-E2E] initial FAIL native");
 }

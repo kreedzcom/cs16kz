@@ -8,6 +8,7 @@
 #include "kz_storage.h"
 #include "kz_outbox_transaction.h"
 #include "kz_natives.h"
+#include "kz_map_whitelist.h"
 
 #include <exception>
 #include <filesystem>
@@ -63,6 +64,9 @@ void kz_storage_init(void)
         kz_storage_database->exec("CREATE TABLE IF NOT EXISTS upload_queue(id INTEGER PRIMARY KEY AUTOINCREMENT, msg_type INTEGER, local_uid TEXT NOT NULL, created_at INTEGER DEFAULT (strftime('%s','now')))");
         kz_storage_database->exec("CREATE TABLE IF NOT EXISTS replay_identity(local_uid TEXT PRIMARY KEY, record_id TEXT NOT NULL)");
         kz_storage_database->setBusyTimeout(5000);
+        kz_storage_database->exec("CREATE TABLE IF NOT EXISTS map_approval(api TEXT, map TEXT, sha TEXT, crc INTEGER, generation TEXT NOT NULL, PRIMARY KEY(api, map, sha, crc))");
+        kz_storage_database->exec("CREATE TABLE IF NOT EXISTS upload_approval(uid TEXT PRIMARY KEY, request TEXT NOT NULL)");
+
 
         kz_storage_initialized = true;
     }
@@ -105,8 +109,16 @@ void kz_storage_load()
         discard_presence.bind(2, WSMsgOut::PLAYER_LEAVE);
         discard_presence.bind(3, WSMsgOut::MAP_CHANGE);
         discard_presence.exec();
+        SQLite::Statement discard_legacy_records(*kz_storage_database,
+            "DELETE FROM outgoing_queue WHERE msg_type = ? AND "
+            "CASE WHEN json_valid(msg) THEN json_extract(msg, '$.data.approval_generation') IS NULL ELSE 1 END");
+        discard_legacy_records.bind(1, WSMsgOut::ADD_RECORD);
+        discard_legacy_records.exec();
         SQLite::Statement outgoing(*kz_storage_database, "SELECT id, msg_type, msg, created_at FROM outgoing_queue");
-        SQLite::Statement upload(*kz_storage_database, "SELECT id, msg_type, local_uid, created_at FROM upload_queue");
+        kz_storage_database->exec("DELETE FROM upload_queue WHERE local_uid NOT IN (SELECT uid FROM upload_approval)");
+        kz_storage_database->exec("DELETE FROM upload_approval WHERE uid NOT IN (SELECT local_uid FROM upload_queue)");
+        SQLite::Statement upload(*kz_storage_database,
+            "SELECT id, msg_type, local_uid, created_at, request FROM upload_queue JOIN upload_approval ON uid = local_uid");
 
         while (outgoing.executeStep())
         {
@@ -127,7 +139,8 @@ void kz_storage_load()
                     upload.getColumn(0).getInt64(), // msg_id
                     upload.getColumn(3).getInt64(), // timestamp
                     StorageTable::upload_queue,
-                    std::make_shared<std::string>(std::move(upload.getColumn(2).getText())) // text as -> local_uid
+                    std::make_shared<std::string>(upload.getColumn(2).getText()),
+                    std::make_shared<std::string>(upload.getColumn(4).getText())
             });
         }
     }
@@ -183,7 +196,7 @@ void kz_storage_requeue_all_pending(void)
     }
 }
 
-retry_msg kz_storage_save(int64_t msg_type, StorageTable table, const std::function<std::string(int64_t)>& build, const char* record_id)
+retry_msg kz_storage_save(int64_t msg_type, StorageTable table, const std::function<std::string(int64_t)>& build, const char* record_id, const std::string& approval_request)
 {
     if (!kz_storage_database)
     {
@@ -214,11 +227,12 @@ retry_msg kz_storage_save(int64_t msg_type, StorageTable table, const std::funct
             g_retry_queue.reserve(std::max<size_t>(64, g_retry_queue.size() * 2));
         }
         const auto [id, message] = kz_persist_queue_message(
-            *kz_storage_database, msg_type, outgoing, build, upload_uid, record_id);
+            *kz_storage_database, msg_type, outgoing, build, upload_uid, record_id, approval_request);
 
         const auto now = std::chrono::system_clock::now().time_since_epoch();
         const auto timestamp = std::chrono::duration_cast<std::chrono::seconds>(now).count();
-        const retry_msg entry{0, msg_type, id, outgoing ? timestamp : 0, table, message};
+        const retry_msg entry{0, msg_type, id, outgoing ? timestamp : 0, table, message,
+            approval_request.empty() ? nullptr : std::make_shared<std::string>(approval_request)};
         g_retry_queue.push_back(entry);
         return entry;
     }
@@ -228,6 +242,65 @@ retry_msg kz_storage_save(int64_t msg_type, StorageTable table, const std::funct
         return {};
     }
 }
+std::string kz_storage_map_approval(const std::string& api, const KzBsp& bsp)
+{
+    kz_storage_init();
+    if (!kz_storage_database) return {};
+    try
+    {
+        SQLite::Statement query(*kz_storage_database,
+            "SELECT generation FROM map_approval WHERE api = ? AND map = ? AND sha = ? AND crc = ?");
+        query.bind(1, api);
+        query.bind(2, bsp.map);
+        query.bind(3, bsp.sha256);
+        query.bind(4, static_cast<int64_t>(bsp.crc32));
+        if (query.executeStep()) return query.getColumn(0).getString();
+    }
+    catch (const std::exception& e)
+    {
+        kz_log(&g_storage_log, "Failed to read cached map approval: %s", e.what());
+    }
+    return {};
+}
+
+void kz_storage_set_map_approval(const std::string& api, const KzBsp& bsp, const std::string& generation)
+{
+    kz_storage_init();
+    if (!kz_storage_database) return;
+    try
+    {
+        SQLite::Statement update(*kz_storage_database,
+            "INSERT INTO map_approval VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(api, map, sha, crc) DO UPDATE SET generation = excluded.generation");
+        update.bind(1, api);
+        update.bind(2, bsp.map);
+        update.bind(3, bsp.sha256);
+        update.bind(4, static_cast<int64_t>(bsp.crc32));
+        update.bind(5, generation);
+        update.exec();
+    }
+    catch (const std::exception& e)
+    {
+        kz_log(&g_storage_log, "Failed to persist map approval: %s", e.what());
+    }
+}
+
+std::string kz_storage_get_upload_approval(const std::string& local_uid)
+{
+    if (!kz_storage_database) return {};
+    try
+    {
+        SQLite::Statement query(*kz_storage_database, "SELECT request FROM upload_approval WHERE uid = ?");
+        query.bind(1, local_uid);
+        if (query.executeStep()) return query.getColumn(0).getString();
+    }
+    catch (const std::exception& e)
+    {
+        kz_log(&g_storage_log, "Failed to read upload approval: %s", e.what());
+    }
+    return {};
+}
+
 std::string kz_storage_get_record_id(const std::string& local_uid)
 {
     if (!kz_storage_database)

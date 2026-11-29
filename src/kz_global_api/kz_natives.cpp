@@ -2,6 +2,7 @@
 
 #include "pdata.h"
 #include "kz_ws.h"
+#include "kz_map_whitelist.h"
 #include "kz_util.h"
 #include "kz_cvars.h"
 #include "kz_replay.h"
@@ -105,6 +106,18 @@ static cell AMX_NATIVE_CALL kz_api_get_map_details(AMX* amx, cell* params)
 }
 
 /* native kz_api_run_started(id) */
+static cell AMX_NATIVE_CALL kz_api_is_map_approved(AMX* amx, cell*)
+{
+    return validate_active(amx) && !kz_map_current_approval().generation.empty();
+}
+
+static int g_fwd_map_approval = -1;
+
+void kz_api_notify_map_approval(bool approved)
+{
+    if (g_fwd_map_approval != -1) MF_ExecuteForward(g_fwd_map_approval, static_cast<cell>(approved));
+}
+
 static cell AMX_NATIVE_CALL kz_api_run_started(AMX* amx, cell* params)
 {
     if (!validate_active(amx) || !validate_params(amx, params, 1))
@@ -277,6 +290,7 @@ static cell AMX_NATIVE_CALL kz_api_get_replay(AMX* amx, cell* params)
 AMX_NATIVE_INFO kz_api_natives[] =
 {
     {"kz_api_get_map_details",  kz_api_get_map_details},
+    {"kz_api_is_map_approved",  kz_api_is_map_approved},
     {"kz_api_run_started",      kz_api_run_started},
     {"kz_api_run_checkpoint",   kz_api_run_checkpoint},
     {"kz_api_run_gocheck",      kz_api_run_gocheck},
@@ -321,6 +335,7 @@ void kz_api_add_forwards(void)
     int fwd = MF_RegisterForward("__kz_global_api_version_check", ET_IGNORE, FP_CELL, FP_CELL, FP_DONE);
     MF_ExecuteForward(fwd, MODULE_VERSION_MAJOR, MODULE_VERSION_MINOR);
 
+    g_fwd_map_approval = MF_RegisterForward("kz_api_map_approval_changed", ET_IGNORE, FP_CELL, FP_DONE);
     g_fwd_bot_run_started      = MF_RegisterForward("kz_bot_run_started", ET_IGNORE, FP_CELL, FP_DONE);
     g_fwd_bot_run_finished     = MF_RegisterForward("kz_bot_run_finished", ET_IGNORE, FP_CELL, FP_DONE);
 }

@@ -54,6 +54,7 @@ void FN_AMXX_ATTACH()
     
     kz_ws_register(0,                       kz_ws_ack_invalid);
     kz_ws_register(WSMsgIn::HELLO_ACK,      kz_ws_ack_hello);
+    kz_ws_register(WSMsgIn::MAP_APPROVAL,   kz_ws_ack_map_approval);
     kz_ws_register(WSMsgIn::MAP_INFO,       kz_ws_ack_map_info);
     kz_ws_register(WSMsgOut::PLAYER_JOIN,   kz_ws_ack_player_join); // API echoes type 3 as the join ACK
     kz_ws_register(WSMsgIn::RECORD_ACK,     kz_ws_ack_record_ack);
@@ -185,7 +186,7 @@ void FN_ServerActivate_Post(edict_t* pEdictList, int edictCount, int clientMax)
     g_msg_teaminfo = GET_USER_MSG_ID(PLID, "TeamInfo", NULL);
     if (g_initialized)
     {
-        kz_ws_on_map_loaded(false);
+        kz_ws_on_map_loaded(true);
     }
     RETURN_META(MRES_IGNORED);
 }

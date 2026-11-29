@@ -11,6 +11,7 @@ namespace WSMsgOut {
     constexpr int WANT_MAP_INFO  = 5;
     constexpr int ADD_RECORD     = 8;
     constexpr int GET_REPLAY     = 9;
+    constexpr int CHECK_MAP_APPROVAL = 10;
 }
 
 // Inbound (API → plugin) message types
@@ -24,6 +25,7 @@ namespace WSMsgIn {
     constexpr int WR_BROADCAST   = 107;
     constexpr int GET_REPLAY_ACK = 108;
     constexpr int DEL_RECORD_NOTIFY = 109;
+    constexpr int MAP_APPROVAL = 110;
     constexpr int ERROR_MSG      = 199;
 }
 

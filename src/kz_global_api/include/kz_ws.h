@@ -9,6 +9,7 @@
 #include <ixwebsocket/IXNetSystem.h>
 #include <ixwebsocket/IXWebSocket.h>
 #include <string>
+#include <filesystem>
 #include <set>
 #include <unordered_map>
 
@@ -50,6 +51,7 @@ extern std::unordered_map<int, WSMessageFunc> g_callback_map;
 
 extern kz::websocket g_websocket;
 extern std::atomic<WSState> g_websocket_state;
+extern std::atomic<uint64_t> g_ws_connection_epoch;
 extern kz::queue<log_entry> g_ws_log;
 extern kz::queue<std::shared_ptr<std::string>> g_outgoing_queue;
 extern kz::queue<std::function<void()>> g_incoming_queue;
@@ -83,6 +85,7 @@ extern void kz_ws_event_client_disconnect(edict_t* pEntity);
 extern void kz_ws_event_map_change(void);
 
 extern std::function<void()> kz_ws_ack_invalid(JSON_Object* obj);
+extern std::function<void()> kz_ws_ack_map_approval(JSON_Object* obj);
 extern std::function<void()> kz_ws_ack_hello(JSON_Object* obj);
 extern std::function<void()> kz_ws_ack_map_info(JSON_Object* obj);
 extern std::function<void()> kz_ws_ack_player_join(JSON_Object* obj);
@@ -92,6 +95,7 @@ extern std::function<void()> kz_ws_ack_error(JSON_Object* obj);
 extern std::function<void()> kz_ws_ack_get_replay(JSON_Object* obj);
 extern std::function<void()> kz_ws_ack_del_record_notify(JSON_Object* obj);
 
+extern std::filesystem::path kz_ws_find_cached_wr(const char* mapname);
 extern bool kz_ws_try_fetch_replay(const char* mapname);
 extern void kz_ws_on_map_loaded(bool force);
 extern void kz_ws_delete_record_replay(const char* mapname, const char* local_uid, const char* record_id = nullptr);

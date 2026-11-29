@@ -6,6 +6,12 @@
 #include <kz_global_api_stocks>
 #include <kz_global_api_version>
 
+/** Returns true when the current BSP is eligible to start a global run. */
+native bool:kz_api_is_map_approved();
+
+/** Called when eligibility for the current BSP changes. */
+forward kz_api_map_approval_changed(bool:approved);
+
 /**
  * Requests map details for a specific map.
  *

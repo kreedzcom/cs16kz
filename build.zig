@@ -393,6 +393,7 @@ pub fn build(b: *std.Build) !void
 			"kz_storage.cpp",
 			"kz_util.cpp",
 			"kz_ws.cpp",
+			"kz_map_whitelist.cpp",
 			"kz_ws_msgs.cpp",
 			"main.cpp",
 		},
@@ -404,6 +405,8 @@ pub fn build(b: *std.Build) !void
 	kz_global_api.root_module.linkLibrary(dep_zstd.artifact("zstd"));
 
 	kz_global_api.root_module.addIncludePath(dep_zstd.path("lib"));
+	kz_global_api.root_module.addIncludePath(dep_mbedtls_c.path("include"));
+	kz_global_api.root_module.linkLibrary(dep_mbedtls.artifact("mbedtls"));
 	kz_global_api.root_module.addIncludePath(dep_ixwebsocket.path(""));
 	kz_global_api.root_module.addIncludePath(dep_sqlitecpp.path("include/"));
 	kz_global_api.root_module.addIncludePath(dep_parson.path(""));

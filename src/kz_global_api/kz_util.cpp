@@ -290,28 +290,6 @@ uint32_t UTIL_CRC32_Incremental(const void *data, size_t dataLength, uint32_t cu
 
     return crc;
 }
-uint32_t get_map_crc32(const char* mapname)
-{
-    char path[256];
-    MF_BuildPathnameR(path, sizeof(path), "maps/%s.bsp", mapname);
-
-    FILE* fp = fopen(path, "rb");
-    if (!fp)
-    {
-        return 0;
-    }
-
-    uint32_t crc = 0xFFFFFFFF;
-    uint8_t buffer[8192];
-    size_t bytes_read;
-
-    while ((bytes_read = fread(buffer, 1, sizeof(buffer), fp)) > 0)
-    {
-        crc = UTIL_CRC32_Incremental(buffer, bytes_read, crc);
-    }
-    fclose(fp);
-    return ~crc;
-}
 void to_base36(uint64_t value, char* dest, size_t len)
 {
     char buff[16];

@@ -11,6 +11,7 @@
 #include "kz_natives.h"
 #include "kz_path_validate.h"
 #include "kz_replay_uid.h"
+#include "kz_map_whitelist.h"
 
 #include "krp_codec.h"
 
@@ -83,21 +84,7 @@ void kz_pb_reload_sr_bot(const char* mapname)
 
 std::filesystem::path kz_pb_find_sr_replay(const char* mapname)
 {
-    const std::filesystem::path file = kz_pb_find_fastest(mapname);
-    if (file.empty())
-    {
-        return {};
-    }
-    if (g_current_map_info.updated && g_current_map_info.szWR_Pro[0] != '\0')
-    {
-        uint8_t run_class = 0;
-        uint32_t time_ms = 0;
-        if (kz_replay_parse_uid(file.filename().string(), run_class, time_ms) && run_class == 1)
-        {
-            return {};
-        }
-    }
-    return file;
+    return kz_ws_find_cached_wr(mapname);
 }
 
 void kz_pb_drop_parsed_replay(const std::filesystem::path& path)
@@ -137,6 +124,22 @@ void kz_pb_stop_if_playing(const std::filesystem::path& path)
 
     g_pb_bot_id = 0;
     g_pb_bot_data = nullptr;
+}
+
+static bool is_global_replay(const std::filesystem::path& path)
+{
+    return path.parent_path().parent_path().filename() == ".global";
+}
+
+void kz_pb_stop_global()
+{
+    if (g_pb_bot_data && is_global_replay(g_pb_bot_data->filepath))
+        kz_pb_stop_if_playing(g_pb_bot_data->filepath);
+    std::lock_guard<std::mutex> lock(g_pb_data_mtx);
+    g_pb_data.erase(std::remove_if(g_pb_data.begin(), g_pb_data.end(), [](const krp_playback& replay) {
+        return is_global_replay(replay.filepath);
+    }), g_pb_data.end());
+    g_pb_pending_data.store(!g_pb_data.empty());
 }
 
 void kz_pb_init(void)
@@ -188,12 +191,14 @@ void kz_pb_frame(void)
         std::lock_guard<std::mutex> lock(g_pb_data_mtx);
         g_pb_pending_data.store(false);
 
+        const auto preferred_replay = kz_ws_find_cached_wr(STRING(gpGlobals->mapname));
         while (!g_pb_data.empty())
         {
             const auto& entry = g_pb_data.back();
             std::error_code ec;
             if ((!std::filesystem::exists(entry.filepath, ec) || ec)
-                || !FStrEq(STRING(gpGlobals->mapname), entry.header.map.name))
+                || (is_global_replay(entry.filepath) && entry.filepath != preferred_replay)
+                || strcmp(STRING(gpGlobals->mapname), entry.header.map.name) != 0)
             {
                 g_pb_data.pop_back();
                 continue;
