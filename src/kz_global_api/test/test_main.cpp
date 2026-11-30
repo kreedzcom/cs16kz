@@ -4,6 +4,8 @@ static_assert(kz_playback_without_use(0, 32) == 0);
 static_assert(kz_playback_without_use(32, 32) == 0);
 static_assert(kz_playback_without_use(34, 32) == 2);
 static_assert(kz_playback_without_use(7, 32) == 7);
+#include "kz_publish_replay.h"
+#include <fstream>
 #include "kz_ws_protocol.h"
 #include "kz_run_state.h"
 #include "kz_upload_attempts.h"
@@ -69,6 +71,22 @@ int main(void)
         ++failures;
     capture = {};
     if (capture.incomplete) ++failures;
+    const auto target = std::filesystem::temp_directory_path() /
+        ("kz-publish-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::ofstream(target) << "old";
+    auto write = [](FILE* fp) { return fputs("new", fp) >= 0; };
+    if (kz_publish_replay(target, [](FILE*) { return false; }, fclose) ||
+        kz_publish_replay(target, write, [](FILE* fp) { fclose(fp); return EOF; }))
+        ++failures;
+    std::string contents;
+    std::ifstream(target) >> contents;
+    if (contents != "old" || !kz_publish_replay(target, write, fclose)) ++failures;
+    std::ifstream(target) >> contents;
+    if (contents != "new") ++failures;
+    std::filesystem::remove(target);
+    std::filesystem::create_directory(target);
+    if (kz_publish_replay(target, write, fclose)) ++failures;
+    std::filesystem::remove(target);
     failures += run_path_validate_tests();
     failures += run_krp_validate_tests();
     failures += run_replay_uid_tests();
