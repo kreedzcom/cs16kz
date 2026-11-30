@@ -95,7 +95,8 @@ game_log_until() {
             return 1
         fi
         logs=$("${compose[@]}" logs --no-color game) || return 1
-        count=$(grep -Ec -- "$pattern" <<< "$logs") || true
+        # The game console emits CRLF even when the runner is on Linux.
+        count=$(grep -Ec -- "$pattern" <<< "${logs//$'\r'/}") || true
         if (( count >= threshold )); then
             return 0
         fi
@@ -128,7 +129,7 @@ echo 'Authenticated round trip passed.'
 
 stage="clear credentials and restore the saved configuration"
 "${compose[@]}" exec -T game timeout 5 bash -c 'printf "%s\n" "kz_api_token \"\"" "kz_api status" > /tmp/kz-e2e-console'
-game_log_until 'websocket: +disconnected' 1 15
+game_log_until 'websocket: +disconnected$' 1 15
 "${compose[@]}" exec -T game timeout 5 bash -c 'printf "%s\n" "exec addons/amxmodx/configs/kz_global.cfg" > /tmp/kz-e2e-console'
 game_log_until "$hello_pattern" 2 60
 
