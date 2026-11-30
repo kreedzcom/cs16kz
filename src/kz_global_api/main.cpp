@@ -12,6 +12,7 @@
 #include "kz_player.h"
 #include "kz_ws.h"
 #include "kz_util.h"
+#include "kz_self_hash.h"
 #include "kz_cvars.h"
 #include "kz_replay.h"
 #include "kz_storage.h"
@@ -51,6 +52,7 @@ int FN_AMXX_CHECKGAME(const char* game)
 void FN_AMXX_ATTACH()
 {
     g_pEdicts = (*g_engfuncs.pfnPEntityOfEntIndex)(0);
+    kz_self_hash_init();
     
     kz_ws_register(0,                       kz_ws_ack_invalid);
     kz_ws_register(WSMsgIn::HELLO_ACK,      kz_ws_ack_hello);
@@ -584,7 +586,7 @@ void kz_api_cmd(void)
     if (argc >= 2 && FStrEq(CMD_ARGV(1), "version"))
     {
         MF_PrintSrvConsole("[%s] version:  %s\n", MODULE_LOGTAG, MODULE_VERSION);
-        MF_PrintSrvConsole("[%s] checksum: %s\n", MODULE_LOGTAG, MODULE_CHECKSUM);
+        MF_PrintSrvConsole("[%s] checksum: %s\n", MODULE_LOGTAG, kz_module_checksum()[0] ? kz_module_checksum() : "(unavailable)");
         MF_PrintSrvConsole("[%s] commit:   %s\n\n", MODULE_LOGTAG, MODULE_COMMIT_URL);
         return;
     }

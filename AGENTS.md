@@ -60,7 +60,8 @@ Deploy under `cstrike/addons/amxmodx/modules/` on the game server. Server setup 
 - Use `kz_log(&g_*_log, ...)` for module logging — never `printf` or `std::cout`
 - On-disk structs use `#pragma pack(push, 1)` — no implicit padding
 - Build with `-Wall -Wextra -Werror`; new code must compile warning-free
-- `MODULE_VERSION` and `MODULE_CHECKSUM` are injected at compile time by `build.zig` — do not hardcode version strings
+- `MODULE_VERSION` is injected at compile time by `build.zig` — do not hardcode version strings
+- The module checksum is the MD5 of the built `.so`/`.dll`: the module computes it from its own file at load (`kz_self_hash.cpp`), and `zig build` prints the same value after install
 
 ### AMXX / Metamod specifics
 
