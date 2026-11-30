@@ -170,7 +170,7 @@ Other useful settings (all documented in the cfg file):
 | `kz_api_replays_prune_trigger` | When replays are pruned to `kz_api_replays_max`. `0` (default) after each upload, `1` at map change. Map load always prunes. |
 | `kz_api_bot_prefix` / `bot_team` / `bot_use_cmd` | SR replay bot appearance and behaviour |
 
-Changing `kz_api_url` or `kz_api_token` triggers an automatic reconnect.
+Clearing `kz_api_url` or `kz_api_token` disconnects the server and suspends reconnects. Setting both values restores the connection and resumes pending submissions.
 
 ---
 

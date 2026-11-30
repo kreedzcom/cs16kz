@@ -396,6 +396,10 @@ void KZ_Cvar_DirectSet(cvar_t* var, const char* const value, IRehldsHook_Cvar_Di
     }
     if (!kz_api_url->string || !kz_api_token->string || !kz_api_url->string[0] || !kz_api_token->string[0])
     {
+        kz_ws_stop();
+        g_websocket.disableAutomaticReconnection();
+        g_websocket.setExtraHeaders({});
+        g_websocket_state.store(WSState::Disconnected);
         return;
     }
     if (g_websocket_state.load() > WSState::Uninitialized)
