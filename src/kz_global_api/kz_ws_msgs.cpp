@@ -4,6 +4,10 @@
 #include "pdata.h"
 #include "kz_player.h"
 #include "kz_ws.h"
+#include "kz_map_whitelist.h"
+#include "kz_map_approval_state.h"
+#include <optional>
+#include <tuple>
 #include "kz_util.h"
 #include "kz_cvars.h"
 #include "kz_replay.h"
@@ -80,41 +84,76 @@ static std::map<std::string, int64_t> g_replay_invalidations; // game thread onl
 static std::set<std::string> g_replay_fetch_pending;
 static std::set<std::string> g_replay_pro_upgrade_failed;
 static std::atomic_bool g_session_sync_pending{false};
+static std::string g_preferred_replay_uid; // game thread
+
+namespace {
+struct ApprovalCheck {
+    std::optional<std::string> generation;
+    std::chrono::steady_clock::time_point requested;
+    int64_t request_id = 0;
+};
+using BspKey = std::tuple<std::string, std::string, uint32_t>;
+std::map<BspKey, ApprovalCheck> approval_checks; // game thread
+int64_t next_approval_request = -1;
+
+BspKey approval_key(const KzBsp& bsp)
+{
+    return {bsp.map, bsp.sha256, bsp.crc32};
+}
+
+KzQueueApproval check_pending_approval(const retry_msg& pending)
+{
+    const auto& request = pending.table == StorageTable::upload_queue ? pending.approval_request : pending.message;
+    if (!request) return KzQueueApproval::Retire;
+    std::unique_ptr<JSON_Value, decltype(&json_value_free)> parsed(json_parse_string(request->c_str()), json_value_free);
+    auto* data = json_object_get_object(json_value_get_object(parsed.get()), "data");
+    const auto bsp = kz_map_read_bsp(data);
+    const char* generation = json_object_get_string(data, "approval_generation");
+    if (bsp.sha256.empty() || !generation || !generation[0]) return KzQueueApproval::Retire;
+
+    auto& check = approval_checks[approval_key(bsp)];
+    const auto now = std::chrono::steady_clock::now();
+    if (check.generation && now - check.requested < std::chrono::seconds(30))
+    {
+        return kz_queue_approval(generation, std::string_view(*check.generation));
+    }
+    if (now - check.requested >= std::chrono::seconds(5))
+    {
+        check.generation.reset();
+        check.requested = now;
+        check.request_id = next_approval_request--;
+        auto* value = json_value_init_object();
+        kz_map_write_bsp(json_value_get_object(value), bsp);
+        std::string message;
+        kz_ws_build_msg(WSMsgOut::CHECK_MAP_APPROVAL, value, message, check.request_id);
+        kz_ws_send_msg(message, check.request_id);
+    }
+    return KzQueueApproval::Waiting;
+}
+
+void reset_global_replays()
+{
+    g_current_map_info = {};
+    g_preferred_replay_uid.clear();
+    ++g_download_map_generation;
+    g_replay_map_request_floor = g_latest_replay_request_id;
+    kz_pb_stop_global();
+}
+}
 
 static bool kz_ws_map_has_pro_wr(void)
 {
     return g_current_map_info.updated && g_current_map_info.szWR_Pro[0] != '\0';
 }
 
-static bool kz_ws_local_has_pro_replay(const char* mapname)
+std::filesystem::path kz_ws_find_cached_wr(const char* mapname)
 {
-    const std::filesystem::path file = kz_pb_find_fastest(mapname);
-    if (file.empty())
-    {
-        return false;
-    }
-
-    uint8_t run_class = 0;
-    uint32_t time_ms = 0;
-    if (!kz_replay_parse_uid(file.filename().string(), run_class, time_ms))
-    {
-        return false;
-    }
-    return run_class == 0;
-}
-
-static bool kz_ws_local_replay_is_sufficient(const char* mapname)
-{
-    const std::filesystem::path file = kz_pb_find_fastest(mapname);
-    if (file.empty())
-    {
-        return false;
-    }
-    if (kz_ws_map_has_pro_wr())
-    {
-        return kz_ws_local_has_pro_replay(mapname);
-    }
-    return true;
+    const auto dir = kz_map_global_replay_dir(mapname);
+    if (dir.empty() || g_preferred_replay_uid.empty()) return {};
+    auto file = dir / g_preferred_replay_uid;
+    file.replace_extension(KRP_EXT_COMPRESSED);
+    std::error_code ec;
+    return std::filesystem::is_regular_file(file, ec) ? file : std::filesystem::path{};
 }
 
 static void kz_ws_clear_replay_pro_upgrade_failed(const char* mapname)
@@ -233,7 +272,7 @@ static void kz_ws_process_replay_download_retries(void)
             continue;
         }
 
-        if (kz_ws_local_replay_is_sufficient(mapname.c_str()))
+        if (!kz_ws_find_cached_wr(mapname.c_str()).empty())
         {
             std::lock_guard<std::mutex> lock(g_replay_download_retry_mtx);
             g_replay_download_retries.erase(
@@ -265,13 +304,10 @@ void kz_ws_on_map_loaded(bool force)
     }
 
     const char* mapname = STRING(gpGlobals->mapname);
-    if (!mapname || !mapname[0] || !kz_ws_valid_replay_segment(mapname))
-    {
-        return;
-    }
+    if (!mapname) mapname = "";
 
     static char s_last_map_loaded[64] = {0};
-    if (!force && FStrEq(mapname, s_last_map_loaded))
+    if (!force && strcmp(mapname, s_last_map_loaded) == 0)
     {
         return;
     }
@@ -287,20 +323,20 @@ void kz_ws_on_map_loaded(bool force)
     kz_ws_clear_all_replay_fetch_pending();
     kz_ws_clear_replay_pro_upgrade_failed(mapname);
 
+    const bool was_approved = !kz_map_current_approval().generation.empty();
+    char path[512] = {};
+    if (strlen(mapname) < 64 && kz_ws_valid_replay_segment(mapname))
+    {
+        MF_BuildPathnameR(path, sizeof(path), "maps/%s.bsp", mapname);
+    }
+    kz_map_begin(mapname, path, kz_api_url->string);
     kz_rp_update_header();
-    g_current_map_info.updated = false;
+    reset_global_replays();
+    if (was_approved) kz_api_notify_map_approval(false);
 
     if (g_websocket_state.load() == WSState::Connected)
     {
         kz_ws_event_map_change();
-    }
-    else
-    {
-        std::filesystem::path file = kz_pb_find_sr_replay(mapname);
-        if (!file.empty())
-        {
-            kz_pb_parse_file_async(file);
-        }
     }
 }
 
@@ -335,7 +371,11 @@ void kz_ws_delete_record_replay(const char* mapname, const char* local_uid, cons
         kz_ws_delete_replay_files(local_uid, nullptr);
     }
 
-    std::filesystem::path path = g_data_dir / "kz_global" / "replays" / mapname / cache_uid;
+    const auto directory = target_id.empty()
+        ? g_data_dir / "kz_global" / "replays" / mapname
+        : kz_map_global_replay_dir(mapname);
+    if (directory.empty()) return;
+    auto path = directory / cache_uid;
     path.replace_extension(KRP_EXT_COMPRESSED);
     if (FStrEq(mapname, STRING(gpGlobals->mapname)))
     {
@@ -360,7 +400,8 @@ bool kz_ws_try_fetch_replay(const char* mapname)
     {
         return false;
     }
-    if (g_websocket_state.load() != WSState::Connected)
+    if (g_websocket_state.load() != WSState::Connected || g_preferred_replay_uid.empty() ||
+        kz_map_global_replay_dir(mapname).empty())
     {
         return false;
     }
@@ -375,7 +416,7 @@ bool kz_ws_try_fetch_replay(const char* mapname)
         {
             return false;
         }
-        if (kz_ws_local_replay_is_sufficient(mapname))
+        if (!kz_ws_find_cached_wr(mapname).empty())
         {
             return false;
         }
@@ -542,7 +583,9 @@ static bool kz_ws_download_replay_async(std::string url, std::string mapname, st
     {
         return false;
     }
-    auto target = g_data_dir / "kz_global" / "replays" / mapname / local_uid;
+    const auto directory = kz_map_global_replay_dir(mapname.c_str());
+    if (directory.empty()) return false;
+    auto target = directory / local_uid;
     target.replace_extension(KRP_EXT_COMPRESSED);
     auto temporary = target;
     temporary += ".part." + std::to_string(++g_download_sequence);
@@ -567,7 +610,7 @@ static void kz_ws_process_download_completion()
 
     std::error_code ec;
     const auto invalidation = g_replay_invalidations.find(job.uid);
-    if (job.map_generation != g_download_map_generation ||
+    if (job.map_generation != g_download_map_generation || job.uid != g_preferred_replay_uid ||
         (invalidation != g_replay_invalidations.end() && job.request_id <= invalidation->second) ||
         !FStrEq(job.mapname.c_str(), STRING(gpGlobals->mapname)))
     {
@@ -636,6 +679,21 @@ static void kz_ws_format_time(char* buf, size_t sz, int64_t time_ms)
 void kz_ws_run_tasks(int max_tasks_per_frame)
 {
     int tasks_done = 0;
+    static uint64_t connection_epoch = 0;
+    const auto epoch = g_ws_connection_epoch.load();
+    if (connection_epoch != epoch)
+    {
+        connection_epoch = epoch;
+        approval_checks.clear();
+    }
+    if (kz_map_poll())
+    {
+        const auto approval = kz_map_current_approval();
+        kz_rp_set_map_crc(approval.bsp.crc32);
+        reset_global_replays();
+        if (!approval.generation.empty()) kz_api_notify_map_approval(true);
+        if (g_websocket_state.load() == WSState::Connected) kz_ws_event_map_change();
+    }
 
     while (g_incoming_queue.front() && tasks_done < max_tasks_per_frame)
     {
@@ -677,6 +735,7 @@ void kz_ws_run_tasks(int max_tasks_per_frame)
     {
         return;
     }
+    std::vector<std::pair<int64_t, StorageTable>> retired;
     {
         std::lock_guard<std::mutex> lock(g_retry_mtx);
 
@@ -691,6 +750,17 @@ void kz_ws_run_tasks(int max_tasks_per_frame)
                 continue;
             }
 
+            if (pending.msg_type == WSMsgOut::ADD_RECORD || pending.table == StorageTable::upload_queue)
+            {
+                const auto approval = check_pending_approval(pending);
+                if (approval == KzQueueApproval::Waiting) continue;
+                if (approval == KzQueueApproval::Retire)
+                {
+                    if (pending.table == StorageTable::upload_queue) kz_ws_release_active_upload(pending.message->c_str());
+                    retired.emplace_back(pending.msg_id, pending.table);
+                    continue;
+                }
+            }
             if (pending.table == StorageTable::outgoing_queue)
             {
                 kz_ws_send_msg(*pending.message, pending.msg_id);
@@ -738,6 +808,7 @@ void kz_ws_run_tasks(int max_tasks_per_frame)
             break;
         }
     }
+    for (const auto& [id, table] : retired) kz_storage_delete(id, table);
 }
 void kz_ws_register(int type, WSMessageFunc pfn)
 {
@@ -786,8 +857,7 @@ void kz_ws_event_map_change(void)
     JSON_Object* data_obj = json_value_get_object(data_val);
 
 
-    krp_header header = kz_rp_get_header();
-    json_object_set_string(data_obj, "map_name", header.map.name);
+    kz_map_announce(data_obj);
 
     std::string event;
     kz_ws_build_msg(WSMsgOut::MAP_CHANGE, data_val, event, 0);
@@ -834,12 +904,14 @@ std::function<void()> kz_ws_ack_error(JSON_Object* obj)
         const int retryable = json_object_dotget_boolean(obj, "data.retryable");
         if (retryable == 0 && r_uid && kz_ws_valid_replay_segment(r_uid))
         {
-            callback = [msg_id, msg = std::string(message), uid = std::string(r_uid)]() {
+            const char* code = json_object_dotget_string(obj, "data.code");
+            const bool obsolete = code && strcmp(code, "map_approval_obsolete") == 0;
+            callback = [msg_id, msg = std::string(message), uid = std::string(r_uid), obsolete]() {
                 kz_storage_delete(msg_id, StorageTable::outgoing_queue);
-                kz_ws_delete_replay_files(uid.c_str(), nullptr);
+                if (!obsolete) kz_ws_delete_replay_files(uid.c_str(), nullptr);
                 kz_storage_delete_by_value(uid, StorageTable::upload_queue);
                 kz_ws_release_active_upload(uid.c_str());
-                kz_log(nullptr, "[kz_ws_ack_error] Discarded replay for uid=%s (%s)", uid.c_str(), msg.c_str());
+                kz_log(nullptr, "[kz_ws_ack_error] Retired submission for uid=%s (%s)", uid.c_str(), msg.c_str());
             };
         }
     }
@@ -857,7 +929,7 @@ std::function<void()> kz_ws_ack_error(JSON_Object* obj)
                 {
                     return;
                 }
-                if (kz_ws_map_has_pro_wr() && !kz_ws_local_has_pro_replay(map.c_str()))
+                if (kz_ws_map_has_pro_wr() && kz_ws_find_cached_wr(map.c_str()).empty())
                 {
                     g_replay_pro_upgrade_failed.insert(map);
                 }
@@ -868,6 +940,46 @@ std::function<void()> kz_ws_ack_error(JSON_Object* obj)
     json_value_free(stored_val);
     return callback;
 }
+std::function<void()> kz_ws_ack_map_approval(JSON_Object* obj)
+{
+    auto* data = json_object_get_object(obj, "data");
+    const char* name = json_object_get_string(data, "map_name");
+    if (!name || !kz_ws_valid_replay_segment(name)) return nullptr;
+    auto bsp = kz_map_read_bsp(data);
+    const char* load = json_object_get_string(data, "map_load");
+    const char* generation = json_object_get_string(data, "generation");
+    const auto id = static_cast<int64_t>(json_object_get_number(obj, "msg_id"));
+    return [bsp = std::move(bsp), map = std::string(name), load = std::string(load ? load : ""),
+            generation = std::string(generation ? generation : ""), id, epoch = g_ws_connection_epoch.load()] {
+        if (epoch != g_ws_connection_epoch.load()) return;
+        if (id < 0)
+        {
+            const auto found = approval_checks.find(approval_key(bsp));
+            if (found == approval_checks.end() || found->second.request_id != id) return;
+            found->second.generation = generation;
+            found->second.requested = std::chrono::steady_clock::now();
+            const auto current = kz_map_current_approval();
+            if (!current.api.empty()) kz_storage_set_map_approval(current.api, bsp, generation);
+            return;
+        }
+        for (auto it = approval_checks.begin(); it != approval_checks.end();)
+        {
+            if (std::get<0>(it->first) == map) it = approval_checks.erase(it);
+            else ++it;
+        }
+        if (bsp.sha256.empty()) return;
+        const auto previous = kz_map_current_approval();
+        if (!kz_map_apply_approval(bsp, load, generation)) return;
+        approval_checks[approval_key(bsp)] = {generation, std::chrono::steady_clock::now(), 0};
+        if (!previous.api.empty()) kz_storage_set_map_approval(previous.api, bsp, generation);
+        if (previous.generation == generation) return;
+        reset_global_replays();
+        kz_ws_clear_all_replay_fetch_pending();
+        kz_ws_clear_replay_pro_upgrade_failed(bsp.map.c_str());
+        kz_api_notify_map_approval(!generation.empty());
+    };
+}
+
 std::function<void()> kz_ws_ack_hello(JSON_Object* obj)
 {
     if (!json_object_dothas_value_of_type(obj, "data.heartbeat_interval", JSONNumber))
@@ -893,6 +1005,14 @@ std::function<void()> kz_ws_ack_hello(JSON_Object* obj)
     kz_log(&g_ws_log,"[kz_ws_ack_hello] Heartbeat interval: %d", heartbeat_interval);
 
     std::function<void()> update_map;
+    std::function<void()> update_approval;
+    if (auto* approval = json_object_dotget_value(obj, "data.approval"))
+    {
+        auto* temp_root = json_value_init_object();
+        json_object_set_value(json_value_get_object(temp_root), "data", json_value_deep_copy(approval));
+        update_approval = kz_ws_ack_map_approval(json_value_get_object(temp_root));
+        json_value_free(temp_root);
+    }
     JSON_Value* map_info_val = json_object_dotget_value(obj, "data.map_info");
 
     if (map_info_val != nullptr && json_value_get_type(map_info_val) == JSONObject)
@@ -905,14 +1025,15 @@ std::function<void()> kz_ws_ack_hello(JSON_Object* obj)
         json_value_free(temp_root);
     }
 
-    if (!update_map)
+    if (!update_map && !update_approval)
     {
         return nullptr;
     }
-    return [update_map = std::move(update_map)]() {
+    return [update_map = std::move(update_map), update_approval = std::move(update_approval)]() {
         if (g_websocket_state.load() == WSState::Connected)
         {
-            update_map();
+            if (update_approval) update_approval();
+            if (update_map) update_map();
         }
     };
 }
@@ -959,14 +1080,27 @@ std::function<void()> kz_ws_ack_map_info(JSON_Object* obj)
     }
 
     int64_t msg_id = (int64_t)json_object_get_number(obj, "msg_id");
-    return [szWR_Pro, szWR_Noob, szMap, map_props, msg_id]() mutable {
+    const auto bsp = kz_map_read_bsp(json_object_get_object(obj, "data"));
+    const char* load = json_object_dotget_string(obj, "data.map_load");
+    const char* uid = json_object_dotget_string(obj, "data.preferred_replay_uid");
+    const std::string preferred = uid && kz_ws_valid_replay_segment(uid) ? uid : "";
+    return [szWR_Pro, szWR_Noob, szMap, map_props, msg_id, bsp, preferred, load = std::string(load ? load : ""),
+            epoch = g_ws_connection_epoch.load()]() mutable {
+        if (epoch != g_ws_connection_epoch.load()) return;
         const int fwd = kz_api_take_map_callback(msg_id);
         if (fwd != -1)
         {
             kz_call_map_info_forward(fwd, szMap, szWR_Pro, szWR_Noob, map_props, ARRAYSIZE(map_props));
         }
-        else if (FStrEq(szMap, STRING(gpGlobals->mapname)))
+        else if (kz_map_matches_load(bsp, load) && !kz_map_current_approval().generation.empty())
         {
+            if (g_preferred_replay_uid != preferred)
+            {
+                reset_global_replays();
+                kz_ws_clear_all_replay_fetch_pending();
+                kz_ws_clear_replay_pro_upgrade_failed(szMap);
+                g_preferred_replay_uid = preferred;
+            }
             g_current_map_info.map_props[0] = map_props[0];
             g_current_map_info.map_props[1] = map_props[1];
             g_current_map_info.map_props[2] = map_props[2];
@@ -976,7 +1110,7 @@ std::function<void()> kz_ws_ack_map_info(JSON_Object* obj)
 
             g_current_map_info.updated = true;
 
-            kz_ws_try_fetch_replay(szMap);
+            kz_pb_reload_sr_bot(szMap);
         }
         else
         {
@@ -1073,7 +1207,7 @@ std::function<void()> kz_ws_ack_record_ack(JSON_Object* obj)
     replay.replace_extension(KRP_EXT_RAW);
     std::error_code ec;
     if (std::filesystem::exists(replay, ec) &&
-        kz_storage_save(0, StorageTable::upload_queue, [&](int64_t) { return std::string(local_uid); }, record_id).message)
+        kz_storage_save(0, StorageTable::upload_queue, [&](int64_t) { return std::string(local_uid); }, record_id, request).message)
     {
         kz_storage_delete(msg_id, StorageTable::outgoing_queue);
     }
@@ -1120,7 +1254,8 @@ std::function<void()> kz_ws_ack_file_ack(JSON_Object* obj)
         };
         if (!kz_ws_replay_ack_is_playable(has_playable, playable))
         {
-            kz_ws_delete_replay_files(local_uid, nullptr);
+            if (strcmp(kz_json_dot_string(obj, "data.code"), "map_approval_obsolete") != 0)
+                kz_ws_delete_replay_files(local_uid, nullptr);
             cleanup();
             return nullptr;
         }
@@ -1165,7 +1300,16 @@ std::function<void()> kz_ws_ack_file_ack(JSON_Object* obj)
                 cleanup();
                 return nullptr;
             }
-            std::filesystem::path n_filepath = g_data_dir / "kz_global" / "replays" / mapname / cache_uid;
+            const auto request = kz_storage_get_upload_approval(local_uid);
+            std::unique_ptr<JSON_Value, decltype(&json_value_free)> approval(json_parse_string(request.c_str()), json_value_free);
+            const auto bsp = kz_map_read_bsp(json_object_get_object(json_value_get_object(approval.get()), "data"));
+            if (bsp.sha256.empty() || bsp.map != mapname)
+            {
+                cleanup();
+                return nullptr;
+            }
+            auto directory = g_data_dir / "kz_global" / "replays" / bsp.map / ".global" / bsp.sha256;
+            std::filesystem::path n_filepath = directory / cache_uid;
             n_filepath.replace_extension(".krpz");
 
             std::error_code ec;
@@ -1193,7 +1337,7 @@ std::function<void()> kz_ws_ack_file_ack(JSON_Object* obj)
             std::filesystem::remove(raw_path, ec);
             file_moved = true;
 
-            kz_rp_prune_replays(mapname.c_str(), &g_ws_log, kz_replay_prune_reason::Upload);
+            kz_rp_prune_replay_dir(directory, &g_ws_log, kz_replay_prune_reason::Upload);
         }
 
         cleanup();
@@ -1275,7 +1419,10 @@ std::function<void()> kz_ws_ack_get_replay(JSON_Object* obj)
         return nullptr;
     }
     const auto request_id = static_cast<int64_t>(msg_id);
-    return [url = std::string(url), mapname = std::string(map_name), uid = cache_uid, request_id]() {
+    return [url = std::string(url), mapname = std::string(map_name), uid = cache_uid, request_id,
+            epoch = g_ws_connection_epoch.load()]() {
+        if (epoch != g_ws_connection_epoch.load() || uid != g_preferred_replay_uid ||
+            kz_map_global_replay_dir(mapname.c_str()).empty()) return;
         const auto invalidation = g_replay_invalidations.find(uid);
         if (request_id <= g_replay_map_request_floor ||
             (invalidation != g_replay_invalidations.end() && request_id <= invalidation->second))

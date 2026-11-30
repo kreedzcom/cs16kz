@@ -1,6 +1,7 @@
 #include <cstdio>
 #include "kz_ws_protocol.h"
 #include "kz_run_state.h"
+#include "kz_map_approval_state.h"
 #include "kz_upload_attempts.h"
 
 static_assert(!kz_run_accepts_events(KzRunState::Idle));
@@ -21,6 +22,15 @@ static_assert(!kz_ws_matches_ack(WSMsgOut::ADD_RECORD, WSMsgIn::FILE_ACK));
 static_assert(kz_ws_matches_ack(WSMsgOut::WANT_MAP_INFO, WSMsgIn::MAP_INFO));
 static_assert(!kz_ws_matches_ack(WSMsgOut::MAP_CHANGE, WSMsgIn::MAP_INFO));
 static_assert(!kz_ws_matches_ack(WSMsgOut::WANT_MAP_INFO, WSMsgIn::GET_REPLAY_ACK));
+
+static_assert(!kz_same_approval("", "new"));
+static_assert(!kz_same_approval("old", ""));
+static_assert(!kz_same_approval("old", "new"));
+static_assert(kz_same_approval("confirmed", "confirmed"));
+static_assert(kz_queue_approval("old", std::nullopt) == KzQueueApproval::Waiting);
+static_assert(kz_queue_approval("old", "") == KzQueueApproval::Retire);
+static_assert(kz_queue_approval("old", "new") == KzQueueApproval::Retire);
+static_assert(kz_queue_approval("live", "live") == KzQueueApproval::Send);
 
 extern int run_path_validate_tests(void);
 extern int run_krp_validate_tests(void);

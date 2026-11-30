@@ -1,6 +1,8 @@
 #ifndef KZ_NATIVES_H
 #define KZ_NATIVES_H
 
+extern void kz_api_notify_map_approval(bool approved);
+
 typedef struct
 {
     char szWR_Pro[128];

@@ -6,11 +6,13 @@
 #include "kz_cvars.h"
 #include "kz_storage.h"
 #include "kz_replay.h"
+#include "kz_map_whitelist.h"
 #include <chrono>
 
 std::unordered_map<int, WSMessageFunc> g_callback_map;
 kz::websocket g_websocket;
 std::atomic<WSState> g_websocket_state;
+std::atomic<uint64_t> g_ws_connection_epoch{0};
 
 kz::queue<log_entry> g_ws_log(64);
 kz::queue<std::shared_ptr<std::string>> g_outgoing_queue(64);
@@ -41,11 +43,9 @@ static void kz_ws_build_hello(std::string& out)
     JSON_Value* data_val = json_value_init_object();
     JSON_Object* data_obj = json_value_get_object(data_val);
 
-    krp_header header = kz_rp_get_header(); // runs on the WS thread
-
     json_object_set_string(data_obj, "plugin_version", MODULE_VERSION);
     json_object_set_string(data_obj, "plugin_checksum", MODULE_CHECKSUM);
-    json_object_set_string(data_obj, "map_name", header.map.name);
+    kz_map_announce(data_obj);
 
     kz_ws_build_msg(WSMsgOut::HELLO, data_val, out, 0);
 }
@@ -62,6 +62,7 @@ static void kz_ws_onmessage(const ix::WebSocketMessagePtr& msg)
             g_websocket.enableAutomaticReconnection();
             kz_storage_init();
             kz_log(&g_ws_log, "[WS] Connection established.");
+            ++g_ws_connection_epoch;
             g_websocket_state.store(WSState::Admitting);
 
             std::string hello;
@@ -203,11 +204,13 @@ void kz_ws_init()
     kz_log_addq(&g_ws_log);
     ix::initNetSystem();
     kz_ws_start_download_worker();
+    kz_map_worker_start();
 }
 void kz_ws_uninit(void)
 {
     kz_ws_stop();
     kz_ws_stop_download_worker();
+    kz_map_worker_stop();
     ix::uninitNetSystem();
 }
 void kz_ws_reset_auto_reconnect_policy(void)
@@ -217,6 +220,7 @@ void kz_ws_reset_auto_reconnect_policy(void)
 
 void kz_ws_start(std::string url, std::string token)
 {
+    kz_map_set_api(url.c_str());
     if (url.empty() || token.empty())
     {
         return;

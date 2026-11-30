@@ -17,7 +17,6 @@ extern void kz_log(kz::queue<log_entry>* queue, const char* fmt, ...);
 
 extern uint32_t UTIL_CRC32(const void *data, size_t dataLength);
 extern uint32_t UTIL_CRC32_Incremental(const void *data, size_t dataLength, uint32_t currentCrc);
-extern uint32_t get_map_crc32(const char* mapname);
 extern void to_base36(uint64_t value, char* dest, size_t len);
 extern void replace(char* c, char token, char with);
 extern size_t remove_substring(char* text, const char* what);

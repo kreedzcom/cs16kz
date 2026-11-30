@@ -133,6 +133,25 @@ lookup reconnect
 last_passed="round trip after reconnect"
 echo 'Round trip after reconnect passed.'
 
+stage="verify live BSP approval and revocation"
+has_whitelist=$("${compose[@]}" exec -T postgres psql -XAt -U kz_e2e -d kz_e2e \
+    -c "SELECT to_regclass('map_revision') IS NOT NULL")
+if [[ $has_whitelist == t ]]; then
+    "${compose[@]}" exec -T game cat /opt/hlds/cstrike/maps/de_dust2.bsp > "$work/de_dust2.bsp"
+    bsp=$(python3 -c 'import hashlib, json, pathlib, sys, zlib
+bsp = pathlib.Path(sys.argv[1]).read_bytes()
+print(json.dumps({"sha256": hashlib.sha256(bsp).hexdigest(), "crc32": zlib.crc32(bsp)}))' "$work/de_dust2.bsp")
+    "${compose[@]}" exec -T game bash -c 'curl -fsS -X PUT \
+        -H "Authorization: Bearer $KZ_E2E_TOKEN" -H "Content-Type: application/json" \
+        --data-binary "$1" http://api:8080/admin/map-whitelist/de_dust2' _ "$bsp"
+    game_log_until '\[KZ-E2E\] BSP approved' 1 30
+    "${compose[@]}" exec -T game bash -c 'curl -fsS -X DELETE \
+        -H "Authorization: Bearer $KZ_E2E_TOKEN" http://api:8080/admin/map-whitelist/de_dust2'
+    game_log_until '\[KZ-E2E\] BSP revoked' 1 30
+    last_passed="BSP approval and revocation"
+    echo 'Live BSP approval and revocation passed.'
+fi
+
 stage="verify the runner rejects incorrect callback metadata"
 mismatch_status=0
 lookup mismatch || mismatch_status=$?

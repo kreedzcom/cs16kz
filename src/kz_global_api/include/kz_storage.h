@@ -3,6 +3,12 @@
 
 #include <filesystem>
 #include <functional>
+#include <memory>
+#include <mutex>
+#include <vector>
+#include <string>
+
+struct KzBsp;
 
 enum class StorageTable : int
 {
@@ -18,6 +24,7 @@ struct retry_msg
     int64_t timestamp;
     StorageTable table;
     std::shared_ptr<std::string> message;
+    std::shared_ptr<std::string> approval_request = {};
 };
 
 extern std::filesystem::path g_data_dir;
@@ -30,7 +37,10 @@ extern void kz_storage_uninit(void);
 extern void kz_storage_load();
 extern void kz_storage_clear();
 extern void kz_storage_requeue_all_pending(void);
-extern retry_msg kz_storage_save(int64_t msg_type, StorageTable table, const std::function<std::string(int64_t)>& build, const char* record_id = nullptr);
+extern retry_msg kz_storage_save(int64_t msg_type, StorageTable table, const std::function<std::string(int64_t)>& build, const char* record_id = nullptr, const std::string& approval_request = {});
+extern std::string kz_storage_map_approval(const std::string& api, const KzBsp& bsp);
+extern void kz_storage_set_map_approval(const std::string& api, const KzBsp& bsp, const std::string& generation);
+extern std::string kz_storage_get_upload_approval(const std::string& local_uid);
 extern std::string kz_storage_get_record_id(const std::string& local_uid);
 extern void kz_storage_delete(int64_t msg_id, StorageTable table);
 extern void kz_storage_delete_by_value(const std::string& value, StorageTable table);

@@ -13,7 +13,7 @@ Once set up correctly, your server can:
 - Submit **validated runs** (time + replay + checkpoint/gocheck counts) to the global leaderboard
 - Receive **map WR data** and spawn an **SR replay bot** on the current map
 - Enforce **cross-community bans** when players join
-- Queue and retry uploads if the API is temporarily unavailable
+- Queue and retry uploads for previously approved BSPs if the API is temporarily unavailable
 
 ---
 
@@ -193,11 +193,11 @@ The module exposes **Pawn natives** (see `addons/amxmodx/scripting/include/kz_gl
 
 **Pause:** On global API servers, pause is **forbidden by default** (`kz_api_allow_pause 0`). Your gameplay plugin must disable pause UI when the native returns `0`. If you enable pause for staging (`kz_api_allow_pause 1`), call `run_paused` / `run_unpaused` in sync with your in-game pause and exclude pause time from the finish timer. Coordinate the pause callbacks with the timer. The API validates replay structure and matches player, map, and checkpoint and gocheck counts. It does not derive elapsed time from the replay.
 
-**Map load / WR replay:** The module announces the current map (`MAP_CHANGE`) on map load and after reconnecting. Map announcements are connection state and use no durable queue entry. For a known map, the API returns `MAP_INFO` and the module requests a WR replay via `GET_REPLAY` when the local cache lacks a suitable replay. If the map has a pro WR, a cached nub replay is insufficient.
+**Map approval and WR playback.** A global API admin approves each exact BSP through the private whitelist API. Runs on excluded BSPs record replays locally. Presence and ban checks continue. Use `kz_api_is_map_approved()` for UI and `kz_api_map_approval_changed(bool:approved)` for updates. The module keeps global replay files under `replays/<map>/.global/<sha256>/` and stops global playback when approval changes. [Admin whitelist guide](https://github.com/kreedzcom/kz-global-api/blob/main/docs/map-whitelist.md)
 
 **Admin record deletion:** When the API broadcasts `DEL_RECORD_NOTIFY`, the module deletes the cached replay for that record UUID, discards responses and downloads for it that predate the notification, and clears a matching pending local upload. If the SR bot was playing the replay, it loads another eligible local replay or requests the WR.
 
-**Reconnect:** After a WebSocket reconnect, pending record submissions and replay uploads are retried immediately. Missed broadcasts while offline are resynced on the next map load or reconnect `HELLO`/`MAP_INFO`.
+**Reconnect.** The module remembers approval by API URL and exact BSP. Servers can queue runs offline for previously confirmed BSPs. On reconnect, the module rechecks each queued approval before sending records or replay bytes, including work for previous maps. A run that starts before approval stays local. Revoked or superseded approvals retire queued global work and preserve local replay files.
 
 **Cleanup:** Call `kz_api_run_rejected(id, true)` when a player disconnects mid-run, dies (if the run ends), or resets — otherwise leftover replay files may accumulate.
 

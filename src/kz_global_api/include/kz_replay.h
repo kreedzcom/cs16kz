@@ -30,6 +30,9 @@ typedef struct  {
     };
     bool submit;
     uint8_t prefix;
+    char approval_generation[37];
+    char bsp_sha256[65];
+    uint32_t bsp_crc32;
 } krp_signal;
 
 typedef struct {
@@ -92,6 +95,8 @@ extern int kz_rp_run_finished(int id, float time, bool submit_run, uint8_t char_
 extern void kz_rp_init(void);
 extern void kz_rp_uninit(void);
 extern void kz_rp_update_header(void);
+extern void kz_rp_set_map_crc(uint32_t crc);
+extern void kz_rp_prune_replay_dir(const std::filesystem::path& dir, kz::queue<log_entry>* log_queue, kz_replay_prune_reason reason);
 extern void kz_rp_prune_replays(const char* mapname, kz::queue<log_entry>* log_queue, kz_replay_prune_reason reason);
 extern void kz_rp_set_cmd(int id, const usercmd_t* cmd);
 extern void kz_rp_set_vars(int id, const entvars_t* vars);
@@ -115,5 +120,6 @@ extern std::filesystem::path kz_pb_find_fastest(const char* mapname);
 extern std::filesystem::path kz_pb_find_sr_replay(const char* mapname);
 extern void kz_pb_reload_sr_bot(const char* mapname);
 extern void kz_pb_drop_parsed_replay(const std::filesystem::path& path);
+extern void kz_pb_stop_global();
 extern void kz_pb_stop_if_playing(const std::filesystem::path& path);
 #endif

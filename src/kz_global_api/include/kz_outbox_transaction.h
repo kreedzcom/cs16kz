@@ -10,7 +10,8 @@
 
 inline std::pair<int64_t, std::shared_ptr<std::string>> kz_persist_queue_message(
     SQLite::Database& database, int64_t msg_type, bool outgoing,
-    const std::function<std::string(int64_t)>& build, const std::string& upload_uid, const char* record_id)
+    const std::function<std::string(int64_t)>& build, const std::string& upload_uid, const char* record_id,
+    const std::string& approval_request = {})
 {
     SQLite::Transaction transaction(database);
     SQLite::Statement insert(database, outgoing
@@ -44,6 +45,15 @@ inline std::pair<int64_t, std::shared_ptr<std::string>> kz_persist_queue_message
         identity.bind(1, upload_uid);
         identity.bind(2, record_id);
         identity.exec();
+    }
+    if (!outgoing && !approval_request.empty())
+    {
+        SQLite::Statement approval(database,
+            "INSERT INTO upload_approval (uid, request) VALUES (?, ?) "
+            "ON CONFLICT(uid) DO UPDATE SET request = excluded.request");
+        approval.bind(1, upload_uid);
+        approval.bind(2, approval_request);
+        approval.exec();
     }
     transaction.commit();
     return {id, std::move(message)};

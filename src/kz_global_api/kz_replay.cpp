@@ -8,6 +8,8 @@
 #include "kz_replay.h"
 #include "kz_run_state.h"
 #include "kz_storage.h"
+#include "kz_map_whitelist.h"
+#include "kz_map_approval_state.h"
 
 #include <algorithm>
 #include <chrono>
@@ -29,6 +31,8 @@ krp_packet g_current_frame[33];
 static KzRunState g_capture_state[33]; // game thread only
 static bool g_capture_has_frame[33];
 static bool g_capture_lost_event[33];
+static std::string g_capture_generation[33];
+static uint64_t g_capture_map_load[33];
 std::atomic<bool> g_krp_running;
 
 kz::queue<log_entry> g_replay_writer_log(64);
@@ -74,6 +78,9 @@ int kz_rp_run_started(int id)
         return 0;
     }
     g_capture_state[id] = KzRunState::Recording;
+    const auto approval = kz_map_current_approval();
+    g_capture_generation[id] = approval.generation;
+    g_capture_map_load[id] = approval.load;
     g_capture_has_frame[id] = false;
     g_capture_lost_event[id] = false;
     auto reset_checkpoints = reinterpret_cast<void (*)(int)>(MF_RequestFunction("kz_base_reset_checkpoints"));
@@ -176,6 +183,9 @@ int kz_rp_run_unpaused(int id)
         return 0;
     }
     g_capture_state[id] = KzRunState::Recording;
+    const auto approval = kz_map_current_approval();
+    g_capture_generation[id] = approval.generation;
+    g_capture_map_load[id] = approval.load;
     g_capture_has_frame[id] = false;
     g_replay_writer_cv.notify_one();
     return 1;
@@ -221,7 +231,15 @@ int kz_rp_run_finished(int id, float time, bool submit_run, uint8_t char_prefix)
     // Sample no_submit on the game thread. The writer runs later, after disconnect
     // may have cleared the flag or reused the slot.
     const bool no_submit = g_capture_lost_event[id] || g_players[id].no_submit.load(std::memory_order_relaxed);
-    sig->submit = submit_run && !no_submit;
+    const auto approval = kz_map_current_approval();
+    sig->submit = submit_run && !no_submit && g_capture_map_load[id] == approval.load &&
+        kz_same_approval(g_capture_generation[id], approval.generation);
+    if (sig->submit)
+    {
+        snprintf(sig->approval_generation, sizeof(sig->approval_generation), "%s", approval.generation.c_str());
+        snprintf(sig->bsp_sha256, sizeof(sig->bsp_sha256), "%s", approval.bsp.sha256.c_str());
+        sig->bsp_crc32 = approval.bsp.crc32;
+    }
     sig->prefix = no_submit ? static_cast<uint8_t>('x') : kz_replay_filename_prefix(char_prefix);
     snprintf(sig->steamid_short, sizeof(sig->steamid_short), "%s", g_players[id].steamid_short);
     snprintf(sig->nickname, sizeof(sig->nickname), "%s", g_players[id].nickname);
@@ -253,6 +271,12 @@ krp_header kz_rp_get_header(void)
     std::lock_guard<std::mutex> lock(g_header_mtx);
     return g_header;
 }
+void kz_rp_set_map_crc(uint32_t crc)
+{
+    std::lock_guard<std::mutex> lock(g_header_mtx);
+    g_header.map.checksum = crc;
+}
+
 void kz_rp_update_header(void)
 {
     char szIP[16];
@@ -266,7 +290,6 @@ void kz_rp_update_header(void)
         snprintf(szPort, sizeof(szPort), "%s", CVAR_GET_STRING("port"));
     }
 
-    const uint32_t map_crc = get_map_crc32(STRING(gpGlobals->mapname));
     {
         std::lock_guard<std::mutex> lock(g_header_mtx);
 
@@ -275,13 +298,15 @@ void kz_rp_update_header(void)
         g_header.server_ip      = inet_addr(szIP);
         g_header.server_port    = static_cast<uint16_t>(atoi(szPort));
 
-        g_header.map.checksum = map_crc;
+        g_header.map.checksum = 0;
         snprintf(g_header.map.name, sizeof(g_header.map.name), "%s", STRING(gpGlobals->mapname));
         snprintf(g_header.community_name, sizeof(g_header.community_name), "%s",
             (kz_api_community_name && kz_api_community_name->string) ? kz_api_community_name->string : "");
     }
 
-    std::filesystem::path dir = g_data_dir / "kz_global" / "replays" / STRING(gpGlobals->mapname);
+    const char* map = STRING(gpGlobals->mapname);
+    if (!kz_ws_valid_replay_segment(map) || strlen(map) >= sizeof(g_header.map.name)) return;
+    std::filesystem::path dir = g_data_dir / "kz_global" / "replays" / map;
     if (!std::filesystem::exists(dir))
     {
         std::error_code ec;
@@ -299,6 +324,12 @@ void kz_rp_update_header(void)
 }
 void kz_rp_prune_replays(const char* mapname, kz::queue<log_entry>* log_queue, kz_replay_prune_reason reason)
 {
+    if (!kz_ws_valid_replay_segment(mapname)) return;
+    kz_rp_prune_replay_dir(g_data_dir / "kz_global" / "replays" / mapname, log_queue, reason);
+}
+
+void kz_rp_prune_replay_dir(const std::filesystem::path& map_dir, kz::queue<log_entry>* log_queue, kz_replay_prune_reason reason)
+{
     const int max_replays = static_cast<int>(kz_api_replays_max->value);
     if (max_replays < 0)
     {
@@ -314,7 +345,6 @@ void kz_rp_prune_replays(const char* mapname, kz::queue<log_entry>* log_queue, k
     }
 
     std::error_code ec;
-    std::filesystem::path map_dir = g_data_dir / "kz_global" / "replays" / mapname;
     if (!std::filesystem::is_directory(map_dir, ec))
     {
         return;
@@ -943,6 +973,7 @@ static void kz_rp_writer_thread(void)
                             strncpy(temp_header.player.name, sig->nickname, sizeof(temp_header.player.name) - 1);
                             temp_header.player.name[sizeof(temp_header.player.name) - 1] = '\0';
 
+                            if (sig->submit) temp_header.map.checksum = sig->bsp_crc32;
                             temp_header.run.checkpoints = s_checkpoints[id];
                             temp_header.run.teleports   = s_gochecks[id];
 
@@ -983,18 +1014,15 @@ static void kz_rp_writer_thread(void)
                             snprintf(steamid, sizeof(steamid), "STEAM_%c:%c:%s", sig->steamid_short[0], sig->steamid_short[1], sig->steamid_short + 2);
 
                             json_object_set_string(data_obj, "steamid",     steamid);
-                            json_object_set_string(data_obj, "map_name",    mapname.c_str());
+                            kz_map_write_bsp(data_obj, {mapname, sig->bsp_sha256, sig->bsp_crc32});
+                            json_object_set_string(data_obj, "approval_generation", sig->approval_generation);
                             json_object_set_number(data_obj, "time_ms",     (double)(int64_t)(sig->time * 1000.0f));
                             json_object_set_number(data_obj, "checkpoints", s_checkpoints[id]);
                             json_object_set_number(data_obj, "gochecks",    s_gochecks[id]);
                             json_object_set_string(data_obj, "local_uid",   uid_str);
 
                             const auto entry = kz_ws_store_msg(WSMsgOut::ADD_RECORD, data_val, &g_replay_writer_log);
-                            if (entry.message)
-                            {
-                                kz_ws_send_msg(*entry.message, entry.msg_id);
-                            }
-                            else
+                            if (!entry.message)
                             {
                                 kz_log(&g_replay_writer_log, "[KRP] Submission not queued. Raw replay retained for %s", uid_str);
                             }
