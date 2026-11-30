@@ -26,7 +26,7 @@ const shared_glue_sources = &[_][]const u8{
 const ModuleOptions = struct {
     /// Base artifact name; becomes `<name>_amxx` (Windows) / `<name>_amxx_i386` (Linux).
     name: []const u8,
-    /// Module source dir, e.g. "src/kz_global_api"; its `include/` is added and its tree hashed.
+    /// Module source dir, e.g. "src/kz_global_api"; its `include/` is added.
     dir: []const u8,
     /// Module source files, relative to `dir`.
     sources: []const []const u8,
@@ -68,7 +68,7 @@ const ModuleContext = struct {
         lib.root_module.addCMacro("HAVE_STDINT_H", "");
         lib.root_module.addCMacro("g_rehlds_available", "RehldsApi");
 
-        try ctx.addVersionMacros(lib, opts);
+        try ctx.addVersionMacros(lib);
         ctx.addPlatformConfig(io, lib);
         ctx.addSdkIncludePaths(lib, opts.dir);
 
@@ -82,15 +82,17 @@ const ModuleContext = struct {
         });
         b.getInstallStep().dependOn(&install.step);
 
+        // Print the MD5 of the installed binary -- the value the module reports in HELLO.
+        const report = ReportChecksum.create(b, install, opts.name, ctx.versions.full);
+        b.getInstallStep().dependOn(&report.step);
+
         return lib;
     }
 
-    fn addVersionMacros(ctx: ModuleContext, lib: *std.Build.Step.Compile, opts: ModuleOptions) !void {
+    fn addVersionMacros(ctx: ModuleContext, lib: *std.Build.Step.Compile) !void {
         const b = ctx.b;
         const v = ctx.versions;
 
-        const checksum = try hashFilesInDir(b.graph.io, b.allocator, opts.dir);
-        lib.root_module.addCMacro("MODULE_CHECKSUM", b.fmt("\"{s}\"", .{checksum}));
         lib.root_module.addCMacro("MODULE_VERSION_MAJOR", v.major);
         lib.root_module.addCMacro("MODULE_VERSION_MINOR", v.minor);
         lib.root_module.addCMacro("MODULE_VERSION_PATCH", v.patch);
@@ -99,7 +101,6 @@ const ModuleContext = struct {
         lib.root_module.addCMacro("MODULE_DATE", b.fmt("\"{s}\"", .{v.date}));
         lib.root_module.addCMacro("MODULE_AUTHOR", b.fmt("\"{s}\"", .{v.author}));
         lib.root_module.addCMacro("MODULE_URL", "\"https://kreedz.com\"");
-        std.debug.print("  {s:<14} {s:<26} md5 {s}\n", .{ opts.name, v.full, checksum });
     }
 
     fn addPlatformConfig(ctx: ModuleContext, io: Io, lib: *std.Build.Step.Compile) void {
@@ -390,6 +391,7 @@ pub fn build(b: *std.Build) !void
 			"kz_replay_uid.cpp",
 			"kz_replay.cpp",
 			"kz_replay_pb.cpp",
+			"kz_self_hash.cpp",
 			"kz_storage.cpp",
 			"kz_util.cpp",
 			"kz_ws.cpp",
@@ -408,6 +410,7 @@ pub fn build(b: *std.Build) !void
 	kz_global_api.root_module.addIncludePath(dep_sqlitecpp.path("include/"));
 	kz_global_api.root_module.addIncludePath(dep_parson.path(""));
 	kz_global_api.root_module.addIncludePath(dep_spscqueue.path("include"));
+	kz_global_api.root_module.addIncludePath(dep_mbedtls_c.path("include")); // MD5 for kz_self_hash.cpp
 
 	if (target.result.os.tag == .windows)
 	{
@@ -440,54 +443,58 @@ pub fn build(b: *std.Build) !void
 	_ = zcc.createStep(b, "cdb", try cdb_targets.toOwnedSlice(b.allocator));
 }
 
-fn hashFilesInDir(io: Io, allocator: std.mem.Allocator, dir_path: []const u8) ![]const u8 {
-    var md5 = std.crypto.hash.Md5.init(.{});
+/// After install: prints "  <name> <version> md5 <hash>" for the installed binary.
+/// CI and release workflows parse this line ($1 name, $3 "md5", $4 hash), and the
+/// module computes the same MD5 of its own file at load (kz_self_hash.cpp).
+const ReportChecksum = struct {
+    step: std.Build.Step,
+    install: *std.Build.Step.InstallArtifact,
+    name: []const u8,
+    version: []const u8,
 
-    var src_dir = try std.Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true });
-    defer src_dir.close(io);
-
-    var walker = try src_dir.walk(allocator);
-    defer walker.deinit();
-
-    var file_paths: std.ArrayList([]const u8) = .empty;
-    defer {
-        for (file_paths.items) |p| allocator.free(p);
-        file_paths.deinit(allocator);
+    fn create(b: *std.Build, install: *std.Build.Step.InstallArtifact, name: []const u8, version: []const u8) *ReportChecksum {
+        const self = b.allocator.create(ReportChecksum) catch @panic("OOM");
+        self.* = .{
+            .step = std.Build.Step.init(.{
+                .id = .custom,
+                .name = b.fmt("report checksum {s}", .{name}),
+                .owner = b,
+                .makeFn = make,
+            }),
+            .install = install,
+            .name = name,
+            .version = version,
+        };
+        self.step.dependOn(&install.step);
+        return self;
     }
 
-    while (try walker.next(io)) |entry| {
-        if (entry.kind == .file) {
-            const path_copy = try allocator.dupe(u8, entry.path);
-            try file_paths.append(allocator, path_copy);
-        }
-    }
+    fn make(step: *std.Build.Step, options: std.Build.Step.MakeOptions) anyerror!void {
+        _ = options;
+        const self: *ReportChecksum = @fieldParentPtr("step", step);
+        const io = step.owner.graph.io;
+        const path = self.install.artifact.installed_path orelse return error.ModuleNotInstalled;
 
-    std.mem.sort([]const u8, file_paths.items, {}, struct {
-        fn less(_: void, a: []const u8, b: []const u8) bool {
-            return std.mem.lessThan(u8, a, b);
-        }
-    }.less);
-
-    for (file_paths.items) |file_path| {
-        const file = try src_dir.openFile(io, file_path, .{});
+        const file = try std.Io.Dir.cwd().openFile(io, path, .{});
         defer file.close(io);
 
-        md5.update(file_path);
-
-        var buffer: [4096]u8 = undefined;
+        var md5 = Md5.init(.{});
+        var buffer: [65536]u8 = undefined;
         while (true) {
-            const bytes_read = file.readStreaming(io, &.{&buffer}) catch 0;
+            const bytes_read = file.readStreaming(io, &.{&buffer}) catch |err| switch (err) {
+                error.EndOfStream => break,
+                else => return err,
+            };
             if (bytes_read == 0) break;
             md5.update(buffer[0..bytes_read]);
         }
+        var digest: [Md5.digest_length]u8 = undefined;
+        md5.final(&digest);
+
+        const hex = std.fmt.bytesToHex(digest, .lower);
+        std.debug.print("  {s:<14} {s:<26} md5 {s}\n", .{ self.name, self.version, &hex });
     }
-
-    var digest: [std.crypto.hash.Md5.digest_length]u8 = undefined;
-    md5.final(&digest);
-
-    const hex_chars = std.fmt.bytesToHex(digest, .lower);
-    return allocator.dupe(u8, &hex_chars);
-}
+};
 
 fn getBuildDate(b: *std.Build) []const u8 {
     const res = std.process.run(b.allocator, b.graph.io, .{
