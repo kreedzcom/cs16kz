@@ -404,6 +404,7 @@ void kz_rp_set_vars(int id, const entvars_t* vars)
     frame->vars.flags         = vars->flags;
     frame->vars.button        = vars->button;
     frame->vars.oldbuttons    = vars->oldbuttons;
+    frame->vars.fuser2        = vars->fuser2;
 }
 void kz_rp_write_frame(int id)
 {
