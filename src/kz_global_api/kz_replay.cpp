@@ -66,10 +66,23 @@ static bool kz_enqueue_writer(const krp_packet& packet)
     return true;
 }
 
+static krp_packet g_pending_terminal[33];
+
+static bool flush_terminal(int id)
+{
+    return kz_flush_terminal(g_capture_state[id], g_pending_terminal[id], kz_enqueue_writer);
+}
+
+void kz_rp_flush_terminals()
+{
+    for (int id = 1; id <= 32; ++id) flush_terminal(id);
+}
+
 int kz_rp_run_started(int id) 
 {
     krp_packet item = {};
     item.player_index = id;
+    if (!flush_terminal(id)) return 0;
     item.type = KRP_SIGNAL_START;
     
     krp_signal* sig = reinterpret_cast<krp_signal*>(item.data);
@@ -171,6 +184,7 @@ int kz_rp_run_unpaused(int id)
 
     krp_packet item = {};
     item.player_index = id;
+    if (!flush_terminal(id)) return 0;
     item.type = KRP_SIGNAL_UNPAUSE;
 
     krp_signal* sig = reinterpret_cast<krp_signal*>(item.data);
@@ -189,11 +203,6 @@ int kz_rp_run_unpaused(int id)
 }
 int kz_rp_run_rejected(int id, bool delete_file)
 {
-    if (g_capture_state[id] == KzRunState::Idle)
-    {
-        return 0;
-    }
-    g_capture_state[id] = KzRunState::Idle;
     krp_packet item = {};
     item.player_index = id;
     item.type = KRP_SIGNAL_REJECT;
@@ -201,22 +210,11 @@ int kz_rp_run_rejected(int id, bool delete_file)
     krp_signal* sig = reinterpret_cast<krp_signal*>(item.data);
     sig->delete_file = delete_file;
 
-    g_current_frame[id].player_index = id;
-    if (!kz_enqueue_writer(item))
-    {
-        kz_log(nullptr, "[KRP] The queue is full");
-        return 0;
-    }
-    return 1;
+    return kz_accept_terminal(g_capture_state[id], g_pending_terminal[id], item, kz_enqueue_writer);
 }
 
 int kz_rp_run_finished(int id, float time, bool submit_run, uint8_t char_prefix)
 {
-    if (g_capture_state[id] == KzRunState::Idle)
-    {
-        return 0;
-    }
-    g_capture_state[id] = KzRunState::Idle;
     krp_packet item = {};
     item.player_index = id;
     item.type = KRP_SIGNAL_FINISH;
@@ -232,13 +230,7 @@ int kz_rp_run_finished(int id, float time, bool submit_run, uint8_t char_prefix)
     snprintf(sig->steamid_short, sizeof(sig->steamid_short), "%s", g_players[id].steamid_short);
     snprintf(sig->nickname, sizeof(sig->nickname), "%s", g_players[id].nickname);
 
-    g_current_frame[id].player_index = id;
-    if (!kz_enqueue_writer(item))
-    {
-        kz_log(nullptr, "[KRP] The queue is full");
-        return 0;
-    }
-    return 1;
+    return kz_accept_terminal(g_capture_state[id], g_pending_terminal[id], item, kz_enqueue_writer);
 }
 /***************************************************************************************************************/
 /***************************************************************************************************************/
@@ -358,6 +350,14 @@ void kz_rp_prune_replays(const char* mapname, kz::queue<log_entry>* log_queue, k
 }
 void kz_rp_uninit()
 {
+    // The writer is still running and can make space in the queue.
+    for (int id = 1; id <= 32; ++id)
+    {
+        while (!flush_terminal(id))
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
     {
         std::lock_guard<std::mutex> lock(g_replay_upload_mtx);
         g_krp_running.store(false);
