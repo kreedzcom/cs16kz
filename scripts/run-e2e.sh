@@ -126,9 +126,24 @@ lookup initial
 last_passed="authenticated round trip"
 echo 'Authenticated round trip passed.'
 
+stage="clear credentials and restore the saved configuration"
+"${compose[@]}" exec -T game timeout 5 bash -c 'printf "%s\n" "kz_api_token \"\"" "kz_api status" > /tmp/kz-e2e-console'
+game_log_until 'websocket: +disconnected' 1 15
+"${compose[@]}" exec -T game timeout 5 bash -c 'printf "%s\n" "exec addons/amxmodx/configs/kz_global.cfg" > /tmp/kz-e2e-console'
+game_log_until "$hello_pattern" 2 60
+
 stage="restart API and verify second Pawn callback"
-"${compose[@]}" restart --timeout 10 api
-game_log_until "$hello_pattern" 2 90
+"${compose[@]}" stop --timeout 10 api
+game_log_until '\[WS\] Connection closed' 1 45
+"${compose[@]}" exec -T game timeout 5 bash -c 'printf "%s\n" "kz_api_url \"\"" "kz_api status" > /tmp/kz-e2e-console'
+game_log_until 'websocket: +disconnected$' 2 15
+"${compose[@]}" start api
+if game_log_until "$hello_pattern" 3 20; then
+    echo 'Unexpected reconnect with an empty URL.' >&2
+    exit 1
+fi
+"${compose[@]}" exec -T game timeout 5 bash -c 'printf "%s\n" "exec addons/amxmodx/configs/kz_global.cfg" > /tmp/kz-e2e-console'
+game_log_until "$hello_pattern" 3 90
 lookup reconnect
 last_passed="round trip after reconnect"
 echo 'Round trip after reconnect passed.'
