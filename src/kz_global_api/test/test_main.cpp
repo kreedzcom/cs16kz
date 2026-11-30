@@ -1,4 +1,9 @@
 #include <cstdio>
+#include "kz_playback_buttons.h"
+static_assert(kz_playback_without_use(0, 32) == 0);
+static_assert(kz_playback_without_use(32, 32) == 0);
+static_assert(kz_playback_without_use(34, 32) == 2);
+static_assert(kz_playback_without_use(7, 32) == 7);
 #include "kz_ws_protocol.h"
 #include "kz_run_state.h"
 #include "kz_upload_attempts.h"
