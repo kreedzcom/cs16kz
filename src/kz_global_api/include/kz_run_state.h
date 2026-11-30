@@ -2,6 +2,17 @@
 
 #include <cstdint>
 
+struct KzCaptureIntegrity
+{
+    bool incomplete = false;
+    bool mark_incomplete()
+    {
+        const bool first = !incomplete;
+        incomplete = true;
+        return first;
+    }
+};
+
 enum class KzRunState : uint8_t
 {
     Idle,

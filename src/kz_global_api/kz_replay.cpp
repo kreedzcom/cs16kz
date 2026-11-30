@@ -27,7 +27,7 @@ static std::mutex g_header_mtx;
 krp_packet g_current_frame[33];
 static KzRunState g_capture_state[33]; // game thread only
 static bool g_capture_has_frame[33];
-static bool g_capture_lost_event[33];
+static KzCaptureIntegrity g_capture_integrity[33];
 std::atomic<bool> g_krp_running;
 
 kz::queue<log_entry> g_replay_writer_log(64);
@@ -74,7 +74,7 @@ int kz_rp_run_started(int id)
     }
     g_capture_state[id] = KzRunState::Recording;
     g_capture_has_frame[id] = false;
-    g_capture_lost_event[id] = false;
+    g_capture_integrity[id] = {};
     auto reset_checkpoints = reinterpret_cast<void (*)(int)>(MF_RequestFunction("kz_base_reset_checkpoints"));
     if (reset_checkpoints)
     {
@@ -99,7 +99,7 @@ int kz_rp_run_checkpoint(int id)
     g_current_frame[id].player_index = id;
     if (!g_replay_writer_queue.try_push(item))
     {
-        g_capture_lost_event[id] = true;
+        g_capture_integrity[id].mark_incomplete();
         kz_log(nullptr, "[KRP] Run cannot be submitted after losing a replay event");
         return 0;
     }
@@ -121,7 +121,7 @@ int kz_rp_run_gocheck(int id)
     g_current_frame[id].player_index = id;
     if (!g_replay_writer_queue.try_push(item))
     {
-        g_capture_lost_event[id] = true;
+        g_capture_integrity[id].mark_incomplete();
         kz_log(nullptr, "[KRP] Run cannot be submitted after losing a replay event");
         return 0;
     }
@@ -219,7 +219,7 @@ int kz_rp_run_finished(int id, float time, bool submit_run, uint8_t char_prefix)
 
     // Sample no_submit on the game thread. The writer runs later, after disconnect
     // may have cleared the flag or reused the slot.
-    const bool no_submit = g_capture_lost_event[id] || g_players[id].no_submit.load(std::memory_order_relaxed);
+    const bool no_submit = g_capture_integrity[id].incomplete || g_players[id].no_submit.load(std::memory_order_relaxed);
     sig->submit = submit_run && !no_submit;
     sig->prefix = no_submit ? static_cast<uint8_t>('x') : kz_replay_filename_prefix(char_prefix);
     snprintf(sig->steamid_short, sizeof(sig->steamid_short), "%s", g_players[id].steamid_short);
@@ -420,7 +420,10 @@ void kz_rp_write_frame(int id)
 
     if (!g_replay_writer_queue.try_push(g_current_frame[id]))
     {
-        assert(!"This is not supposed to happend.");
+        if (g_capture_integrity[id].mark_incomplete())
+        {
+            kz_log(nullptr, "[KRP] Dropped replay frame for player %d. Keeping run local.", id);
+        }
     }
     else
     {
