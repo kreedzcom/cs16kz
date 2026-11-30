@@ -8,6 +8,7 @@
 #include "kz_cvars.h"
 #include "kz_replay.h"
 #include "kz_playback_buttons.h"
+#include "kz_worker_queue.h"
 #include "kz_storage.h"
 #include "kz_natives.h"
 #include "kz_path_validate.h"
@@ -150,7 +151,10 @@ void kz_pb_init(void)
 }
 void kz_pb_uninit(void)
 {
-    g_pb_running.store(false);
+    {
+        std::lock_guard<std::mutex> lock(g_pb_parse_mtx);
+        g_pb_running.store(false);
+    }
     g_pb_parse_cv.notify_all();
     g_pb_parse_thread.join();
 }
@@ -576,14 +580,11 @@ void kz_pb_parse_file_async(std::filesystem::path file)
     {
         return;
     }
-    if (!g_pb_parse_queue.try_push(std::move(file)))
+    if (!kz_enqueue_and_wake(g_pb_parse_queue, g_pb_parse_mtx, g_pb_parse_cv, std::move(file)))
     {
         kz_log(nullptr, "[PARSE] The queue is full"); // impossible, but wtv
     }
-    else
-    {
-        g_pb_parse_cv.notify_one();
-    }
+
 }
 void kz_pb_parser_thread(void)
 {

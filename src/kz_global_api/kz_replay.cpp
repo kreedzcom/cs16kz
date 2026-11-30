@@ -7,6 +7,7 @@
 #include "kz_cvars.h"
 #include "kz_replay.h"
 #include "kz_publish_replay.h"
+#include "kz_worker_queue.h"
 #include "kz_run_state.h"
 #include "kz_storage.h"
 
@@ -32,6 +33,7 @@ static KzRunState g_capture_state[33]; // game thread only
 static bool g_capture_has_frame[33];
 static KzCaptureIntegrity g_capture_integrity[33];
 std::atomic<bool> g_krp_running;
+static std::atomic<bool> g_compressor_running;
 
 kz::queue<log_entry> g_replay_writer_log(64);
 kz::queue<log_entry> g_replay_upload_log(64);
@@ -41,10 +43,9 @@ kz::queue<krp_packet> g_replay_writer_queue(4096); // (32 players * 100 fps each
 kz::queue<ws_upload> g_replay_upload_queue(64);
 kz::queue<std::filesystem::path> g_replay_compress_queue(32);
 
-std::mutex g_replay_writer_mtx;
+static KzIdleWake g_replay_writer_wake;
 std::mutex g_replay_upload_mtx;
 std::mutex g_replay_compress_mtx;
-std::condition_variable g_replay_writer_cv;
 std::condition_variable g_replay_upload_cv;
 std::condition_variable g_replay_compress_cv;
 
@@ -58,6 +59,13 @@ static void kz_rp_compress_thread(void);
 #define CHUNK_SIZE (64*1024) // 64KB
 
 
+static bool kz_enqueue_writer(const krp_packet& packet)
+{
+    if (!g_replay_writer_queue.try_push(packet)) return false;
+    g_replay_writer_wake.notify();
+    return true;
+}
+
 int kz_rp_run_started(int id) 
 {
     krp_packet item = {};
@@ -70,7 +78,7 @@ int kz_rp_run_started(int id)
     snprintf(sig->nickname, sizeof(sig->nickname), "%s", g_players[id].nickname);
 
     g_current_frame[id].player_index = id;
-    if (!g_replay_writer_queue.try_push(item))
+    if (!kz_enqueue_writer(item))
     {
         kz_log(nullptr, "[KRP] The queue is full");
         return 0;
@@ -83,7 +91,6 @@ int kz_rp_run_started(int id)
     {
         reset_checkpoints(id);
     }
-    g_replay_writer_cv.notify_one();
     return 1;
 }
 int kz_rp_run_checkpoint(int id)
@@ -100,7 +107,7 @@ int kz_rp_run_checkpoint(int id)
     sig->event = KRP_EVENT_CHECKPOINT;
 
     g_current_frame[id].player_index = id;
-    if (!g_replay_writer_queue.try_push(item))
+    if (!kz_enqueue_writer(item))
     {
         g_capture_integrity[id].mark_incomplete();
         kz_log(nullptr, "[KRP] Run cannot be submitted after losing a replay event");
@@ -122,7 +129,7 @@ int kz_rp_run_gocheck(int id)
     sig->event = KRP_EVENT_GOCHECK;
 
     g_current_frame[id].player_index = id;
-    if (!g_replay_writer_queue.try_push(item))
+    if (!kz_enqueue_writer(item))
     {
         g_capture_integrity[id].mark_incomplete();
         kz_log(nullptr, "[KRP] Run cannot be submitted after losing a replay event");
@@ -147,13 +154,12 @@ int kz_rp_run_paused(int id)
     item.type = KRP_SIGNAL_PAUSE;
 
     g_current_frame[id].player_index = id;
-    if (!g_replay_writer_queue.try_push(item))
+    if (!kz_enqueue_writer(item))
     {
         kz_log(nullptr, "[KRP] The queue is full");
         return 0;
     }
     g_capture_state[id] = KzRunState::Paused;
-    g_replay_writer_cv.notify_one();
     return 1;
 }
 int kz_rp_run_unpaused(int id)
@@ -172,14 +178,13 @@ int kz_rp_run_unpaused(int id)
     snprintf(sig->nickname, sizeof(sig->nickname), "%s", g_players[id].nickname);
 
     g_current_frame[id].player_index = id;
-    if (!g_replay_writer_queue.try_push(item))
+    if (!kz_enqueue_writer(item))
     {
         kz_log(nullptr, "[KRP] The queue is full");
         return 0;
     }
     g_capture_state[id] = KzRunState::Recording;
     g_capture_has_frame[id] = false;
-    g_replay_writer_cv.notify_one();
     return 1;
 }
 int kz_rp_run_rejected(int id, bool delete_file)
@@ -197,12 +202,11 @@ int kz_rp_run_rejected(int id, bool delete_file)
     sig->delete_file = delete_file;
 
     g_current_frame[id].player_index = id;
-    if (!g_replay_writer_queue.try_push(item))
+    if (!kz_enqueue_writer(item))
     {
         kz_log(nullptr, "[KRP] The queue is full");
         return 0;
     }
-    g_replay_writer_cv.notify_one();
     return 1;
 }
 
@@ -229,12 +233,11 @@ int kz_rp_run_finished(int id, float time, bool submit_run, uint8_t char_prefix)
     snprintf(sig->nickname, sizeof(sig->nickname), "%s", g_players[id].nickname);
 
     g_current_frame[id].player_index = id;
-    if (!g_replay_writer_queue.try_push(item))
+    if (!kz_enqueue_writer(item))
     {
         kz_log(nullptr, "[KRP] The queue is full");
         return 0;
     }
-    g_replay_writer_cv.notify_one();
     return 1;
 }
 /***************************************************************************************************************/
@@ -244,6 +247,7 @@ void kz_rp_init(void)
     kz_log_addq(&g_replay_writer_log);
     kz_log_addq(&g_replay_upload_log);
     kz_log_addq(&g_replay_compress_log);
+    g_compressor_running.store(true);
     g_krp_running.store(true);
 
     g_replay_writer_thread   = std::thread(kz_rp_writer_thread);
@@ -354,13 +358,20 @@ void kz_rp_prune_replays(const char* mapname, kz::queue<log_entry>* log_queue, k
 }
 void kz_rp_uninit()
 {
-    g_krp_running.store(false);
+    {
+        std::lock_guard<std::mutex> lock(g_replay_upload_mtx);
+        g_krp_running.store(false);
+    }
 
-    g_replay_writer_cv.notify_all();
+    g_replay_writer_wake.notify();
     g_replay_upload_cv.notify_all();
-    g_replay_compress_cv.notify_all();
 
     g_replay_writer_thread.join();
+    {
+        std::lock_guard<std::mutex> lock(g_replay_compress_mtx);
+        g_compressor_running.store(false);
+    }
+    g_replay_compress_cv.notify_all();
     g_replay_upload_thread.join();
     g_replay_compress_thread.join();
 }
@@ -427,7 +438,7 @@ void kz_rp_write_frame(int id)
     const auto now = std::chrono::steady_clock::now().time_since_epoch();
     frame->glb.realtime  = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(now).count());
 
-    if (!g_replay_writer_queue.try_push(g_current_frame[id]))
+    if (!kz_enqueue_writer(g_current_frame[id]))
     {
         if (g_capture_integrity[id].mark_incomplete())
         {
@@ -437,17 +448,15 @@ void kz_rp_write_frame(int id)
     else
     {
         g_capture_has_frame[id] = true;
-        g_replay_writer_cv.notify_one();
     }
 }
 bool kz_rp_compress_and_upload_async(ws_upload upr)
 {
-    if (!g_replay_upload_queue.try_push(upr))
+    if (!kz_enqueue_and_wake(g_replay_upload_queue, g_replay_upload_mtx, g_replay_upload_cv, upr))
     {
         kz_log(nullptr, "[KRP] The queue is full");
         return false;
     }
-    g_replay_upload_cv.notify_one();
     return true;
 }
 /***************************************************************************************************************/
@@ -958,11 +967,10 @@ static void kz_rp_writer_thread(void)
                             // Records that don't go through the submission process don't have a lazy compression which is during upload
                             // kz_rp_prune_replays() goes through only replays/<map> directories. Files that are not compressed - live outside the map directory and await upload
 
-                            if (!g_replay_compress_queue.try_push(npath))
+                            if (!kz_enqueue_and_wake(g_replay_compress_queue, g_replay_compress_mtx, g_replay_compress_cv, npath))
                             {
                                 kz_log(&g_replay_writer_log, "[KRP] The queue is full");
                             }
-                            g_replay_compress_cv.notify_one();
                         }
                         else
                         {
@@ -999,8 +1007,7 @@ static void kz_rp_writer_thread(void)
             }
             g_replay_writer_queue.pop();
         }
-        std::unique_lock<std::mutex> lock(g_replay_writer_mtx);
-        g_replay_writer_cv.wait(lock, []{ return (!g_replay_writer_queue.empty() || !g_krp_running.load()); });
+        g_replay_writer_wake.wait([] { return !g_replay_writer_queue.empty() || !g_krp_running.load(); });
     }
     for (int i = 0; i < 33; i++)
     {
@@ -1127,7 +1134,7 @@ static void kz_rp_upload_thread(void)
 }
 static void kz_rp_compress_thread(void)
 {
-    while (g_krp_running.load() || !g_replay_compress_queue.empty())
+    while (g_compressor_running.load() || !g_replay_compress_queue.empty())
     {
         while (std::filesystem::path* item = g_replay_compress_queue.front())
         {
@@ -1183,7 +1190,7 @@ static void kz_rp_compress_thread(void)
         }
         {
             std::unique_lock<std::mutex> lock(g_replay_compress_mtx);
-            g_replay_compress_cv.wait_for(lock, std::chrono::seconds(1), []{ return !g_replay_compress_queue.empty() || !g_krp_running.load(); });
+            g_replay_compress_cv.wait(lock, []{ return !g_replay_compress_queue.empty() || !g_compressor_running.load(); });
         }
     }
 }
