@@ -2,7 +2,7 @@
  * krp_format.h  --  KRP replay format standard (standalone)
  * ----------------------------------------------------------------------------
  * Self-contained definition of the on-disk KRP replay format used by the
- * KZ Global API module. Depends only on <stdint.h>. Include this to read or
+ * KZ Global API module. Depends only on <stdint.h> and <stddef.h>. Include this to read or
  * write .krpr / .krpz files from any tool without pulling in the game module.
  *
  * This is the single canonical definition of the format. The prose companion
@@ -23,15 +23,22 @@
  * Versioning
  *   - magic and version sit at fixed offsets 0 and 8 in every version.
  *   - Readers must validate magic == KRP_MAGIC and reject unknown versions.
- *   - version 1 uses a 256-byte header (this file). version 0 was a 189-byte
- *     header with no reserved block; it is not produced anymore and current
- *     readers reject it.
+ *   - version 2 (current): 124-byte krp_frame (krp_glbvars gains gametime and
+ *     realtime) and krp_header.community_name carved from reserved[].
+ *   - version 1: 112-byte krp_frame (krp_glbvars is frametime only) and no
+ *     community_name (those bytes are zero-filled reserved). A v1 frame is a
+ *     byte-exact prefix of a v2 frame, so readers decode v1 with a 112-byte
+ *     frame size (krp_frame_size()) and leave gametime/realtime at 0. Still
+ *     read; no longer written.
+ *   - version 0 was a 189-byte header with no reserved block; it is not
+ *     produced anymore and current readers reject it.
  *
  * Physical representations
  *   .krpr  Raw capture, row-major. Header, then a flat sequence of records,
  *          each prefixed by a 1-byte frame type:
  *            EVENT    : 1 byte event id
- *            KEYFRAME : 16-byte all-0xFF mask + full 112-byte krp_frame
+ *            KEYFRAME : 16-byte all-0xFF mask + full krp_frame
+ *                       (krp_frame_size(version) bytes: 124 in v2, 112 in v1)
  *            DELTA    : 16-byte krp_mask + only the changed (XOR-diff) bytes
  *          The four krp_header.size_* fields are 0 in this form.
  *
@@ -61,6 +68,7 @@
 #define KRP_FORMAT_H
 
 #include <stdint.h>
+#include <stddef.h>
 
 /* ---- portable compile-time assert ---------------------------------------- */
 #if defined(__cplusplus)
@@ -82,7 +90,13 @@
 /* Bump whenever anything that changes on-disk interpretation changes: the
  * header struct, krp_frame / krp_usercmd / krp_entvars / krp_glbvars, the
  * delta/mask scheme, or the columnar section order. */
-#define KRP_CURRENT_VERSION  1
+#define KRP_CURRENT_VERSION  2
+
+/* Oldest version readers still accept. */
+#define KRP_MIN_VERSION      1
+
+/* krp_frame size of a version-1 file (before gametime/realtime were added). */
+#define KRP_FRAME_SIZE_V1    112
 
 /* File extensions. */
 #define KRP_EXT_RAW          ".krpr"   /* row-major, uncompressed          */
@@ -156,21 +170,26 @@ typedef struct
     float   fuser2;
 } krp_entvars;
 
-/* Global state for one tick (4 bytes). */
+/* Global state for one tick (16 bytes). gametime/realtime are v2+; a v1
+ * file ends the frame after frametime. */
 typedef struct
 {
-    float frametime;
+    float    frametime;  /* gpGlobals->frametime                             */
+    float    gametime;   /* gpGlobals->time, seconds                          */
+    uint64_t realtime;   /* monotonic clock (steady_clock), microseconds,
+                          * sampled per frame (per player command).
+                          * Arbitrary epoch: only differences are meaningful. */
 } krp_glbvars;
 
-/* One captured tick (112 bytes). Unit of delta-encoding. */
+/* One captured tick (124 bytes). Unit of delta-encoding. */
 typedef struct
 {
     krp_usercmd cmd;   /* 48 */
     krp_entvars vars;  /* 60 */
-    krp_glbvars glb;   /*  4 */
+    krp_glbvars glb;   /* 16 */
 } krp_frame;
 
-/* Fixed 256-byte file header (189 bytes of fields + 67 reserved). Present at
+/* Fixed 256-byte file header (213 bytes of fields + 43 reserved). Present at
  * the start of both .krpr and .krpz.
  *
  * NOTE: keep field offsets byte-stable. Reordering or resizing an existing
@@ -196,7 +215,10 @@ typedef struct
     uint32_t size_data;
     uint32_t size_events;
 
-    uint8_t  reserved[67];  /* zero-filled; pads header to 256 bytes.
+    char     community_name[24];  /* v2+: kz_api_community_name, NUL-terminated
+                                   * (23 chars max). Zero in v1 files.       */
+
+    uint8_t  reserved[43];  /* zero-filled; pads header to 256 bytes.
                              * carve future additive fields from here. */
 } krp_header;
 
@@ -207,12 +229,29 @@ KRP_STATIC_ASSERT(sizeof(krp_v3f)     == 12,  "krp_v3f must be 12 bytes");
 KRP_STATIC_ASSERT(sizeof(krp_mask)    == 16,  "krp_mask must be 16 bytes");
 KRP_STATIC_ASSERT(sizeof(krp_usercmd) == 48,  "krp_usercmd must be 48 bytes");
 KRP_STATIC_ASSERT(sizeof(krp_entvars) == 60,  "krp_entvars must be 60 bytes");
-KRP_STATIC_ASSERT(sizeof(krp_glbvars) == 4,   "krp_glbvars must be 4 bytes");
-KRP_STATIC_ASSERT(sizeof(krp_frame)   == 112, "krp_frame must be 112 bytes");
+KRP_STATIC_ASSERT(sizeof(krp_glbvars) == 16,  "krp_glbvars must be 16 bytes");
+KRP_STATIC_ASSERT(sizeof(krp_frame)   == 124, "krp_frame must be 124 bytes");
 KRP_STATIC_ASSERT(sizeof(krp_header)  == 256, "krp_header must be 256 bytes");
+
+/* v2 only appends to the frame: the v1 frame must be an exact prefix. */
+KRP_STATIC_ASSERT(offsetof(krp_frame, glb) + offsetof(krp_glbvars, gametime) == KRP_FRAME_SIZE_V1,
+                  "v2 frame fields must start right after the v1 frame");
+KRP_STATIC_ASSERT(offsetof(krp_header, community_name) == 189,
+                  "community_name must start where v1 reserved[] started");
 
 /* The delta mask must have at least one bit per byte of krp_frame. */
 KRP_STATIC_ASSERT(sizeof(krp_mask) * 8 >= sizeof(krp_frame),
                   "krp_mask must cover every byte of krp_frame");
+
+/* Frame size (bytes) for a file version; 0 for an unsupported version. */
+static inline size_t krp_frame_size(uint64_t version)
+{
+    switch (version)
+    {
+        case 1:  return KRP_FRAME_SIZE_V1;
+        case 2:  return sizeof(krp_frame);
+        default: return 0;
+    }
+}
 
 #endif /* KRP_FORMAT_H */

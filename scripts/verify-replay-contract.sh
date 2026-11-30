@@ -9,6 +9,7 @@ trap 'rm -rf -- "$WORK"' EXIT
   "$ROOT/scripts/contract/make-replays.cpp" \
   "$ROOT/src/kz_global_api/krp_format.cpp" \
   "$ROOT/src/kz_global_api/krp_header_validate.cpp" \
+  "$ROOT/src/kz_global_api/krp_sections.cpp" \
   -lzstd -lz -o "$WORK/make-replays"
 "$WORK/make-replays" "$WORK/fixtures"
 

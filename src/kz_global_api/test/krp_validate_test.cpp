@@ -2,6 +2,7 @@
 #include "krp_start_events.h"
 
 #include <cstring>
+#include <vector>
 
 static int g_failures = 0;
 
@@ -19,6 +20,83 @@ static void expect_error(krp::error got, krp::error expected)
     {
         ++g_failures;
     }
+}
+
+/* Row-major capture: keyframe (all-0xFF mask, byte i = i + 1), checkpoint event,
+ * then a delta flipping byte 0 and the frame's last byte. */
+static std::vector<uint8_t> make_krpr(uint64_t version)
+{
+    const size_t frame_size = krp_frame_size(version);
+
+    krp_header header = {};
+    header.magic   = KRP_MAGIC;
+    header.version = version;
+
+    std::vector<uint8_t> raw(sizeof(header));
+    memcpy(raw.data(), &header, sizeof(header));
+
+    raw.push_back(KRP_FRAMETYPE_KEYFRAME);
+    raw.insert(raw.end(), sizeof(krp_mask), 0xFF);
+    for (size_t i = 0; i < frame_size; ++i)
+    {
+        raw.push_back(static_cast<uint8_t>(i + 1));
+    }
+
+    raw.push_back(KRP_FRAMETYPE_EVENT);
+    raw.push_back(KRP_EVENT_CHECKPOINT);
+
+    uint8_t mask[sizeof(krp_mask)] = {0};
+    mask[0] |= 1u;
+    mask[(frame_size - 1) / 8] |= static_cast<uint8_t>(1u << ((frame_size - 1) & 7));
+    raw.push_back(KRP_FRAMETYPE_DELTA);
+    raw.insert(raw.end(), mask, mask + sizeof(mask));
+    raw.push_back(0x80);  /* byte 0 */
+    raw.push_back(0x40);  /* last byte */
+    return raw;
+}
+
+static void check_version_roundtrip(uint64_t version)
+{
+    const size_t frame_size = krp_frame_size(version);
+    const std::vector<uint8_t> raw = make_krpr(version);
+
+    std::vector<uint8_t> columnar;
+    expect_error(krp::build_columnar(raw, columnar), krp::error::ok);
+
+    krp::sections s;
+    expect_error(krp::map_sections(columnar.data(), columnar.size(), s), krp::error::ok);
+    expect(s.frame_size == frame_size);
+    expect(s.num_frames == 2);
+    expect(s.header->size_data == frame_size + 2);
+
+    std::vector<krp_frame> frames;
+    std::vector<uint8_t> events;
+    krp::for_each_record(s,
+        [&](size_t, uint8_t, const krp_frame& f) { frames.push_back(f); },
+        [&](size_t, uint8_t e) { events.push_back(e); });
+
+    expect(frames.size() == 2);
+    expect(events == std::vector<uint8_t>{KRP_EVENT_CHECKPOINT});
+    if (frames.size() == 2)
+    {
+        const uint8_t* key   = reinterpret_cast<const uint8_t*>(&frames[0]);
+        const uint8_t* delta = reinterpret_cast<const uint8_t*>(&frames[1]);
+        for (size_t i = 0; i < sizeof(krp_frame); ++i)
+        {
+            /* Bytes past a v1 frame (gametime/realtime) must read as zero. */
+            expect(key[i] == (i < frame_size ? static_cast<uint8_t>(i + 1) : 0));
+        }
+        expect(delta[0] == (1 ^ 0x80));
+        expect(delta[frame_size - 1] == (static_cast<uint8_t>(frame_size) ^ 0x40));
+        if (version == 1)
+        {
+            expect(frames[0].glb.gametime == 0.0f && frames[0].glb.realtime == 0);
+        }
+    }
+
+    std::vector<uint8_t> restored;
+    expect_error(krp::build_rowmajor(s, restored), krp::error::ok);
+    expect(restored == raw);
 }
 
 int run_krp_validate_tests(void)
@@ -46,6 +124,22 @@ int run_krp_validate_tests(void)
     valid.magic   = KRP_MAGIC;
     valid.version = KRP_CURRENT_VERSION;
     expect_error(krp::validate_header(reinterpret_cast<const uint8_t*>(&valid), sizeof(valid)), krp::error::ok);
+
+    /* Supported versions: 1 (legacy, read-only) and 2 (current). */
+    expect(KRP_CURRENT_VERSION == 2);
+    for (uint64_t version = 0; version <= 3; ++version)
+    {
+        krp_header h = {};
+        h.magic   = KRP_MAGIC;
+        h.version = version;
+        const bool supported = version == 1 || version == 2;
+        expect_error(krp::validate_header(reinterpret_cast<const uint8_t*>(&h), sizeof(h)),
+            supported ? krp::error::ok : krp::error::bad_version);
+    }
+    expect(krp_frame_size(1) == 112 && krp_frame_size(2) == 124 && krp_frame_size(3) == 0);
+
+    check_version_roundtrip(1);
+    check_version_roundtrip(2);
 
     KrpStartEvents start;
     expect(!start.has_frame);
