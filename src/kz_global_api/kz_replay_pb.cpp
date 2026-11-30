@@ -780,6 +780,12 @@ static void print_header(const krp_header& header)
     kz_log(&g_pb_parse_log, "[PARSE] Header -> timestamp:         %s",          get_timestamp_string(header.timestamp, false).c_str());
     kz_log(&g_pb_parse_log, "[PARSE] Header -> server_ip:         %s",          ip_str);
     kz_log(&g_pb_parse_log, "[PARSE] Header -> server_port:       %u",          header.server_port);
+    if (header.version >= 2)
+    {
+        // Untrusted (downloaded) header: bound the read, the field may lack a NUL.
+        kz_log(&g_pb_parse_log, "[PARSE] Header -> community_name:    %.*s",
+            static_cast<int>(sizeof(header.community_name)), header.community_name);
+    }
     kz_log(&g_pb_parse_log, "---------------------------------------------------------");
     kz_log(&g_pb_parse_log, "[PARSE] Header -> size_types:        %u",          header.size_types);
     kz_log(&g_pb_parse_log, "[PARSE] Header -> size_flags:        %u",          header.size_flags);

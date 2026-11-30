@@ -10,6 +10,7 @@
 #include "kz_storage.h"
 
 #include <algorithm>
+#include <chrono>
 #include <condition_variable>
 #include <filesystem>
 
@@ -276,6 +277,8 @@ void kz_rp_update_header(void)
 
         g_header.map.checksum = map_crc;
         snprintf(g_header.map.name, sizeof(g_header.map.name), "%s", STRING(gpGlobals->mapname));
+        snprintf(g_header.community_name, sizeof(g_header.community_name), "%s",
+            (kz_api_community_name && kz_api_community_name->string) ? kz_api_community_name->string : "");
     }
 
     std::filesystem::path dir = g_data_dir / "kz_global" / "replays" / STRING(gpGlobals->mapname);
@@ -417,6 +420,10 @@ void kz_rp_write_frame(int id)
 
     krp_frame* frame = reinterpret_cast<krp_frame*>(g_current_frame[id].data);
     frame->glb.frametime = gpGlobals->frametime;
+    frame->glb.gametime  = gpGlobals->time;
+
+    const auto now = std::chrono::steady_clock::now().time_since_epoch();
+    frame->glb.realtime  = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(now).count());
 
     if (!g_replay_writer_queue.try_push(g_current_frame[id]))
     {

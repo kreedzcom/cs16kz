@@ -383,6 +383,7 @@ pub fn build(b: *std.Build) !void
 		.sources = &.{
 			"krp_format.cpp",
 			"krp_header_validate.cpp",
+			"krp_sections.cpp",
 			"kz_basic_ac.cpp",
 			"kz_cvars.cpp",
 			"kz_natives.cpp",
@@ -680,6 +681,7 @@ fn buildHostUnitTests(b: *std.Build) !void {
         .files = &.{
             "kz_path_validate.cpp",
             "krp_header_validate.cpp",
+            "krp_sections.cpp",
             "kz_replay_uid.cpp",
             "test/test_main.cpp",
             "test/path_validate_test.cpp",

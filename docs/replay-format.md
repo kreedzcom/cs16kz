@@ -1,6 +1,6 @@
 # KRP replay format
 
-This document describes the **KRP** replay format used by the KZ Global API module to capture, store, upload, and play back Kreedz runs. It is the prose companion to `src/include/krp_format.h`, the single canonical definition of the on-disk layout. The reference codec (compress/decompress/parse) is `src/krp_format.cpp` (API in `src/include/krp_codec.h`); `src/kz_replay.cpp` writes raw captures and `src/kz_replay_pb.cpp` handles playback on top of it.
+This document describes the **KRP** replay format used by the KZ Global API module to capture, store, upload, and play back Kreedz runs. It is the prose companion to `src/include/krp_format.h`, the single canonical definition of the on-disk layout. The reference codec is `src/krp_format.cpp` (zstd compress/decompress) and `src/krp_sections.cpp` (section mapping and the row/column transforms), with the API in `src/include/krp_codec.h`; `src/kz_replay.cpp` writes raw captures and `src/kz_replay_pb.cpp` handles playback on top of it.
 
 The format has two physical representations:
 
@@ -17,12 +17,12 @@ All multi-byte fields are little-endian (native x86). Every on-disk struct is `#
 
 ## 1. File header (`krp_header`)
 
-Both `.krpr` and `.krpz` begin with a fixed **256-byte** header (189 bytes of fields + a 67-byte reserved pad). It is written once at run start and patched in place afterwards (nickname, checkpoint/teleport counts).
+Both `.krpr` and `.krpz` begin with a fixed **256-byte** header (213 bytes of fields + a 43-byte reserved pad). It is written once at run start and patched in place afterwards (nickname, checkpoint/teleport counts).
 
 | Offset | Field | Type | Size | Notes |
 |-------:|-------|------|-----:|-------|
 | 0 | `magic` | `uint64` | 8 | `0x4B52502146494C45` = ASCII `"KRP!FILE"` |
-| 8 | `version` | `uint64` | 8 | `KRP_CURRENT_VERSION`, currently `1` |
+| 8 | `version` | `uint64` | 8 | `KRP_CURRENT_VERSION`, currently `2` |
 | 16 | `player.name` | `char[32]` | 32 | Nickname (patched on finish) |
 | 48 | `player.steamid` | `char[35]` | 35 | `STEAM_X:Y:Z` |
 | 83 | `map.name` | `char[64]` | 64 | Map name |
@@ -36,17 +36,26 @@ Both `.krpr` and `.krpz` begin with a fixed **256-byte** header (189 bytes of fi
 | 177 | `size_flags` | `uint32` | 4 | **`.krpz` only** — total length of the mask/flags streams |
 | 181 | `size_data` | `uint32` | 4 | **`.krpz` only** — total length of the column data streams |
 | 185 | `size_events` | `uint32` | 4 | **`.krpz` only** — length of the events stream |
-| 189 | `reserved` | `uint8[67]` | 67 | Zero-filled; pads the header to 256 bytes (body begins at `0x100`) |
+| 189 | `community_name` | `char[24]` | 24 | **v2+** — server's `kz_api_community_name` at map load (23 chars + NUL). Zero in v1 files |
+| 213 | `reserved` | `uint8[43]` | 43 | Zero-filled; pads the header to 256 bytes (body begins at `0x100`) |
 
 The four `size_*` fields are `0` in a raw `.krpr`; they are filled in during reorganization and describe the section lengths of the columnar `.krpz` body.
 
-**Versioning.** `magic` and `version` sit at fixed offsets 0 and 8 in every version. On read, the parser validates `magic` and dispatches on `version`; unknown versions are rejected. Version `1` is the current 256-byte layout. Version `0` was an older 189-byte header with **no** `reserved` block — it is no longer produced and the current parser rejects it (older replays are re-captured, not migrated). The `reserved` block exists so future additive fields can be carved out of it without shifting existing offsets or changing the header size.
+**Versioning.** `magic` and `version` sit at fixed offsets 0 and 8 in every version. On read, the parser validates `magic` and dispatches on `version`; unknown versions are rejected. The `reserved` block exists so future additive fields can be carved out of it without shifting existing offsets or changing the header size.
+
+| Version | Status | Header | Frame |
+|--------:|--------|--------|-------|
+| `2` | Written and read | `community_name` at offset 189, 43 bytes reserved | 124 bytes (`glbvars` = `frametime`, `gametime`, `realtime`) |
+| `1` | Read only | Offsets 189–255 reserved (zero) | 112 bytes (`glbvars` = `frametime` only) |
+| `0` | Rejected | 189 bytes, no `reserved` block | — |
+
+A v1 frame is a byte-for-byte prefix of a v2 frame: v2 only appends `gametime` and `realtime` at the end. Readers take the frame size from the version (`krp_frame_size()` in `krp_format.h`) and decode v1 files with 112-byte frames, so `gametime` and `realtime` read as `0`. This matters for keyframes, whose mask is all-ones: a reader must ignore mask bits at or past the frame size. Older replays are not migrated; v1 files are played and uploaded as they are.
 
 ---
 
 ## 2. Frame payload (`krp_frame`)
 
-Each captured tick is a **112-byte** `krp_frame`, composed of three sub-structs. This is the unit that delta-encoding operates on, byte by byte.
+Each captured tick is a **124-byte** `krp_frame` (112 bytes in v1 files, see §1), composed of three sub-structs. This is the unit that delta-encoding operates on, byte by byte.
 
 ### 2.1 `krp_usercmd` (48 bytes) — player input
 
@@ -79,11 +88,15 @@ Each captured tick is a **112-byte** `krp_frame`, composed of three sub-structs.
 | `oldbuttons` | `int32` | 4 |
 | `fuser2` | `float` | 4 |
 
-### 2.3 `krp_glbvars` (4 bytes) — globals
+### 2.3 `krp_glbvars` (16 bytes) — globals
 
-| Field | Type | Size |
-|-------|------|-----:|
-| `frametime` | `float` | 4 |
+| Field | Type | Size | Notes |
+|-------|------|-----:|-------|
+| `frametime` | `float` | 4 | `gpGlobals->frametime` |
+| `gametime` | `float` | 4 | **v2+** — `gpGlobals->time` in seconds |
+| `realtime` | `uint64` | 8 | **v2+** — monotonic clock (`steady_clock`) in microseconds, sampled for each frame as the player command is processed |
+
+`frametime` and `gametime` are recorded together at the same point as before. The engine updates `gpGlobals->time` once per server frame, not per player command, so consecutive frames processed in one server frame share the same `gametime`. `realtime` has an arbitrary epoch (typically the host's boot time): only differences between frames of the same replay are meaningful. It is not wall-clock time; the header `timestamp` gives the calendar start of the run. Because `realtime` is taken per command while `gametime` changes only per server frame, commands that arrive in one packet (client FPS above the tick rate, or a burst after lag) show near-zero `realtime` gaps followed by one larger gap. Comparing elapsed `realtime` against elapsed `gametime`, or against the sum of `cmd.msec`, over a window shows whether game time ran faster or slower than real time.
 
 `v3f` is three consecutive `float`s (`x`, `y`, `z`), 12 bytes.
 
@@ -102,7 +115,7 @@ After the header, a `.krpr` is a flat sequence of records. Each record starts wi
 Record bodies by type:
 
 - **EVENT** — 1 byte: the event id (`0` = checkpoint, `1` = gocheck).
-- **KEYFRAME** — a 16-byte all-`0xFF` mask, followed by the complete 112-byte `krp_frame` (`cmd`, then `vars`, then `glb`). The first frame of every run is always a keyframe.
+- **KEYFRAME** — a 16-byte all-`0xFF` mask, followed by the complete `krp_frame` (`cmd`, then `vars`, then `glb`; 124 bytes, or 112 in v1). The first frame of every run is always a keyframe.
 - **DELTA** — a 16-byte `krp_mask` bitmask followed by only the changed bytes (see §4).
 
 A fresh run starts with zero checkpoints and zero gochecks. If an event occurs after run start but before the first movement tick, the writer emits it after the first keyframe in arrival order. The first frame after an unpause is also a keyframe. Other movement ticks are deltas.
@@ -129,7 +142,7 @@ Putting the class flag first and the zero-padded time second makes a plain lexic
 
 ## 4. Delta encoding
 
-Deltas operate on the raw bytes of `krp_frame`, not on fields. The mask is a `krp_mask` (two `uint64`, **16 bytes = 128 bits**); `krp_frame` is 112 bytes, so one mask bit maps to each byte with room to spare:
+Deltas operate on the raw bytes of `krp_frame`, not on fields. The mask is a `krp_mask` (two `uint64`, **16 bytes = 128 bits**); `krp_frame` is 124 bytes (112 in v1), so one mask bit maps to each byte with room to spare:
 
 ```
 static_assert(sizeof(krp_mask) * 8 >= sizeof(krp_frame));
@@ -137,13 +150,13 @@ static_assert(sizeof(krp_mask) * 8 >= sizeof(krp_frame));
 
 For each byte `i` of the frame, the writer XORs current vs previous (`diff = cur[i] ^ prev[i]`). If non-zero, it sets mask bit `i` (block `i/8`, bit `i%8`) and appends the **XOR diff byte**. Bytes that did not change contribute neither a set bit nor a data byte.
 
-Decoding reverses this: keyframe bytes are copied directly (`dst[i] = data`), delta bytes are re-applied by XOR (`dst[i] ^= data`) against the reconstructed previous frame. A keyframe's mask is all-ones, so every byte is present.
+Decoding reverses this: keyframe bytes are copied directly (`dst[i] = data`), delta bytes are re-applied by XOR (`dst[i] ^= data`) against the reconstructed previous frame. A keyframe's mask is all-ones, so every byte is present. Mask bits at or past the version's frame size carry no data byte and are ignored.
 
 ---
 
 ## 5. Columnar reorganization + compression (`.krpz`)
 
-Before upload, `krp::compress` (krp_format.cpp) transposes the row-major `.krpr` body into field-parallel streams, then zstd-compresses the whole thing (level from `kz_api_replays_clevel`). The decompressed `.krpz` body layout is:
+Before upload, `krp::compress` (krp_format.cpp, using `krp::build_columnar` from krp_sections.cpp) transposes the row-major `.krpr` body into field-parallel streams, then zstd-compresses the whole thing (level from `kz_api_replays_clevel`). The decompressed `.krpz` body layout is:
 
 ```
 [ header ][ frame-types ][ mask/flags ][ column data ][ events ]
@@ -167,7 +180,7 @@ Compression runs on the upload thread; if a queued file is already `.krpz` it is
 `parse_playback` (in `kz_replay_pb.cpp`, via `krp::map_sections` + `krp::for_each_record`) reconstructs frames from a `.krpz`:
 
 1. `ZSTD_getFrameContentSize` + `ZSTD_decompress` to recover the columnar body.
-2. Read the header, validate `magic`, and dispatch on `version` (only `1` is accepted; anything else is rejected). Slice the four sections using `size_types` / `size_flags` / `size_data`, with the body starting right after the 256-byte header.
+2. Read the header, validate `magic`, and dispatch on `version` (`1` and `2` are accepted; anything else is rejected). The version sets the frame size: 112 bytes for v1, 124 for v2. Slice the four sections using `size_types` / `size_flags` / `size_data`, with the body starting right after the 256-byte header.
 3. Walk the frame-types stream. The first type **must** be `KEYFRAME` or parsing aborts. For each DELTA/KEYFRAME row, read that row's two mask blocks, and for every set bit consume one byte from the matching column stream — copying it for keyframes, XOR-applying it for deltas — to rebuild the full `krp_frame`.
 4. EVENT rows are skipped (events are not needed for playback).
 
@@ -179,9 +192,9 @@ The run time and the `MM:SS.cc` timer string are parsed from the **filename** �
 
 ## 7. Quick reference
 
-- Magic: `0x4B52502146494C45` (`"KRP!FILE"`), current version `1`.
-- Header: 256 bytes (189 fields + 67 reserved), packed, little-endian; body begins at `0x100`.
-- Frame: 112 bytes = `usercmd` (48) + `entvars` (60) + `glbvars` (4).
+- Magic: `0x4B52502146494C45` (`"KRP!FILE"`), current version `2`; version `1` is still read.
+- Header: 256 bytes (213 fields + 43 reserved), packed, little-endian; body begins at `0x100`.
+- Frame: 124 bytes = `usercmd` (48) + `entvars` (60) + `glbvars` (16). v1 frames are 112 bytes (`glbvars` = 4).
 - Delta mask: `krp_mask` = 2×`uint64` (16 bytes / 128 bits), one bit per frame byte, XOR diffs.
 - Frame types: `0` EVENT, `1` DELTA, `2` KEYFRAME. First frame is always a keyframe.
 - Events: `0` checkpoint, `1` gocheck.
