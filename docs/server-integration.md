@@ -164,6 +164,8 @@ Other useful settings (all documented in the cfg file):
 | `kz_api_log_send` / `recv` / `upload` / `parse` | Verbose logging for debugging |
 | `kz_api_retries_max` / `kz_api_retries_delay` | Retry failed API messages |
 | `kz_api_allow_pause` | Allow run pause on this server (`0` = forbidden on global servers, default) |
+| `kz_api_cvar_checks` | Enforce protected server cvars (`sv_airaccelerate`, `sys_ticrate`, …) and check client cvars (`fps_max`, `cl_*speed`, …). `1` (default) enforces; `0` disables all cvar checks. Setting it back to `1` restores the protected server values. |
+| `kz_api_fps_check` | Log players whose server-measured average FPS exceeds 100. Counts the movement frames the server receives, so it works even when a client reports a fake `fps_max`. `1` enabled; `0` (default) disabled. Independent of `kz_api_cvar_checks`. |
 | `kz_api_replays_clevel` | Replay compression level (1–22) |
 | `kz_api_replays_prune_trigger` | When replays are pruned to `kz_api_replays_max`. `0` (default) after each upload, `1` at map change. Map load always prunes. |
 | `kz_api_bot_prefix` / `bot_team` / `bot_use_cmd` | SR replay bot appearance and behaviour |

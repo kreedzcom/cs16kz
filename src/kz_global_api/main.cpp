@@ -84,6 +84,8 @@ void FN_AMXX_ATTACH()
     kz_api_bot_use_cmd = register_cvar("kz_api_bot_use_cmd", "0", FCVAR_EXTDLL | FCVAR_SPONLY);
     kz_api_allow_pause = register_cvar("kz_api_allow_pause", "0", FCVAR_EXTDLL | FCVAR_SPONLY);
     kz_api_ban_action  = register_cvar("kz_api_ban_action",  "0", FCVAR_EXTDLL | FCVAR_SPONLY);
+    kz_api_cvar_checks = register_cvar("kz_api_cvar_checks", "1", FCVAR_EXTDLL | FCVAR_SPONLY);
+    kz_api_fps_check   = register_cvar("kz_api_fps_check",   "0", FCVAR_EXTDLL | FCVAR_SPONLY);
 
     REG_SVR_COMMAND("kz_api", kz_api_cmd);
     kz_api_add_natives();
@@ -325,7 +327,7 @@ void FN_ClientPutInServer_Post(edict_t* pEntity)
 
     if (g_initialized && !g_players[id].is_bot)
     {
-        for(size_t i = 0; i < g_player_cvars_size; ++i)
+        for(size_t i = 0; kz_cvar_checks_enabled() && i < g_player_cvars_size; ++i)
         {
             CLIENT_COMMAND(pEntity, (char*)"%s %s\n", g_player_cvars[i].name, g_player_cvars[i].expected_value);
         }
@@ -359,7 +361,25 @@ void KZ_Cvar_DirectSet(cvar_t* var, const char* const value, IRehldsHook_Cvar_Di
     }
     (chain) ? chain->callNext(var, value) : Cvar_DirectSet_Actual(var, value);
 
-    for (size_t i = 0; i < g_server_cvars_size; ++i)
+    if (kz_api_cvar_checks && FStrEq(var->name, kz_api_cvar_checks->name))
+    {
+        if (!kz_cvar_checks_enabled())
+        {
+            MF_Log("WARNING: Protected cvar checks are DISABLED (kz_api_cvar_checks 0).");
+            return;
+        }
+        // Re-enabled: restore any protected server cvar changed while checks were off.
+        for (size_t i = 0; i < g_server_cvars_size; ++i)
+        {
+            const char* current = CVAR_GET_STRING(g_server_cvars[i].name);
+            if (current && !FStrEq(current, g_server_cvars[i].expected_value))
+            {
+                CVAR_SET_STRING(g_server_cvars[i].name, g_server_cvars[i].expected_value);
+            }
+        }
+        return;
+    }
+    for (size_t i = 0; kz_cvar_checks_enabled() && i < g_server_cvars_size; ++i)
     {
         if (FStrEq(var->name, g_server_cvars[i].name) && !FStrEq(value, g_server_cvars[i].expected_value))
         {
