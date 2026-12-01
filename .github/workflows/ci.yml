@@ -26,7 +26,7 @@ jobs:
       - name: Setup Zig
         uses: goto-bus-stop/setup-zig@v2
         with:
-          version: 0.16.0
+          version: 0.17.1
 
       - name: Static checks
         run: bash scripts/lint-amxx.sh
@@ -82,7 +82,7 @@ jobs:
           retention-days: 14
 
       - name: Build AMXX modules (Windows x86)
-        run: zig build -Dtarget=x86-windows-gnu -Doptimize=ReleaseFast --prefix zig-out-windows
+        run: zig build -Dtarget=x86-windows-gnu -Doptimize=fast --prefix zig-out-windows
 
       - name: Verify Windows artifacts
         run: |

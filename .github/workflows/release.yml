@@ -20,7 +20,7 @@ jobs:
       - name: Setup Zig
         uses: goto-bus-stop/setup-zig@v2
         with:
-          version: 0.16.0
+          version: 0.17.1
 
       - name: Static checks
         run: bash scripts/lint-amxx.sh
@@ -42,11 +42,11 @@ jobs:
 
       - name: Build Linux x86
         shell: bash
-        run: zig build -Dtarget=x86-linux-gnu -Doptimize=ReleaseFast --prefix "$RUNNER_TEMP/kz-linux" 2>&1 | tee "$RUNNER_TEMP/kz-linux.log"
+        run: zig build -Dtarget=x86-linux-gnu -Doptimize=fast --prefix "$RUNNER_TEMP/kz-linux" 2>&1 | tee "$RUNNER_TEMP/kz-linux.log"
 
       - name: Build Windows x86
         shell: bash
-        run: zig build -Dtarget=x86-windows-gnu -Doptimize=ReleaseFast --prefix "$RUNNER_TEMP/kz-windows" 2>&1 | tee "$RUNNER_TEMP/kz-windows.log"
+        run: zig build -Dtarget=x86-windows-gnu -Doptimize=fast --prefix "$RUNNER_TEMP/kz-windows" 2>&1 | tee "$RUNNER_TEMP/kz-windows.log"
 
       - name: Pack release archives
         run: |

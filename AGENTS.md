@@ -14,7 +14,7 @@ accepts WebSocket connections, stores records, and serves replays from Cloudflar
 ## Tech stack
 
 - **C++17** — module source in `src/`
-- **Zig** (≥ 0.16.0, see `minimum_zig_version` in `build.zig.zon`) — build system only; no Zig application code
+- **Zig** (0.17.1, see `minimum_zig_version` in `build.zig.zon`) — build system only; no Zig application code
 - **AMX Mod X** + **Metamod** + **ReHLDS** (optional but recommended) — runtime integration
 - **IXWebSocket** + **mbedTLS** — WSS client
 - **Parson** — JSON parsing/serialization

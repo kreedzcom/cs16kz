@@ -4,7 +4,6 @@ const builtin = @import("builtin");
 const assert = std.debug.assert;
 const Md5 = std.crypto.hash.Md5;
 const Io = std.Io;
-const OptimizeMode = std.builtin.OptimizeMode;
 
 /// Version strings derived once from git.
 const Versions = struct {
@@ -37,7 +36,7 @@ const ModuleOptions = struct {
 const ModuleContext = struct {
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimise: OptimizeMode,
+    optimise: std.builtin.Optimize,
     versions: Versions,
     cflags: []const []const u8,
     metamod: *std.Build.Dependency,
@@ -176,14 +175,14 @@ pub fn build(b: *std.Build) !void
 	// parson
 	const dep_parson = b.dependency("parson", .{
 		.target = target,
-		.optimize = OptimizeMode.ReleaseFast,
+		.optimize = .fast,
 	});
 
 	const parson = b.addLibrary(.{
 		.name = "parson",
 		.root_module = b.createModule(.{
 			.target = target,
-			.optimize = OptimizeMode.ReleaseFast,
+			.optimize = .fast,
 			.link_libc = true,
 		}),
 	});
@@ -201,14 +200,14 @@ pub fn build(b: *std.Build) !void
 	// sqlitecpp (bundles sqlite3/sqlite3.c, so no separate system sqlite3 link is needed)
 	const dep_sqlitecpp = b.dependency("sqlitecpp", .{
 		.target = target,
-		.optimize = OptimizeMode.ReleaseFast,
+		.optimize = .fast,
 	});
 
 	const sqlitecpp = b.addLibrary(.{
 		.name = "sqlitecpp",
 		.root_module = b.createModule(.{
 			.target = target,
-			.optimize = OptimizeMode.ReleaseFast,
+			.optimize = .fast,
 			.link_libc = true,
 		}),
 	});
@@ -237,7 +236,7 @@ pub fn build(b: *std.Build) !void
 	// mbedtls
 	const dep_mbedtls = b.dependency("mbedtls", .{
 		.target = target,
-		.optimize = OptimizeMode.ReleaseFast,
+		.optimize = .fast,
 	});
 
 	const dep_mbedtls_c = dep_mbedtls.builder.dependency("mbedtls", .{});
@@ -245,20 +244,20 @@ pub fn build(b: *std.Build) !void
 	// zstd
 	const dep_zstd = b.dependency("zstd", .{
 		.target = target,
-		.optimize = OptimizeMode.ReleaseFast,
+		.optimize = .fast,
 	});
 
 	// ixwebsocket (USE_TLS via mbedtls)
 	const dep_ixwebsocket = b.dependency("ixwebsocket", .{
 		.target = target,
-		.optimize = OptimizeMode.ReleaseFast,
+		.optimize = .fast,
 	});
 
 	const ixwebsocket = b.addLibrary(.{
 		.name = "ixwebsocket",
 		.root_module = b.createModule(.{
 			.target = target,
-			.optimize = OptimizeMode.ReleaseFast,
+			.optimize = .fast,
 			.link_libc = true,
 		}),
 	});
@@ -336,7 +335,7 @@ pub fn build(b: *std.Build) !void
 		.name = "memtools",
 		.root_module = b.createModule(.{
 			.target = target,
-			.optimize = OptimizeMode.ReleaseFast,
+			.optimize = .fast,
 			.link_libc = true,
 		}),
 	});
@@ -413,7 +412,7 @@ pub fn build(b: *std.Build) !void
 	}
 
 	// kz_base -- second module (2nd binary). Shares the glue/SDK headers; links no heavy deps yet.
-	const kz_base = try ctx.addModule(io, .{
+	_ = try ctx.addModule(io, .{
 		.name = "kz_base",
 		.dir = "src/kz_base",
 		.sources = &.{
@@ -425,16 +424,6 @@ pub fn build(b: *std.Build) !void
                     "main.cpp"
                 }
 	});
-
-	// The compilation database helper uses the custom make callback removed in Zig 0.17.
-	if (@hasField(std.Build.Step.StepOptions, "makeFn")) {
-		const zcc = @import("compile_commands");
-		const cdb_targets = try b.allocator.dupe(*std.Build.Step.Compile, &.{ kz_global_api, kz_base });
-		_ = zcc.createStep(b, "cdb", cdb_targets);
-	} else {
-		const cdb = b.step("cdb", "Create compile_commands.json (requires Zig 0.16)");
-		cdb.dependOn(&b.addFail("Use Zig 0.16.0 to generate compile_commands.json").step);
-	}
 }
 
 fn hashFilesInDir(io: Io, allocator: std.mem.Allocator, dir_path: []const u8) ![]const u8 {
@@ -614,7 +603,7 @@ fn computeVersions(b: *std.Build) Versions {
     return .{ .full = full, .major = major, .minor = minor, .patch = patch, .date = getBuildDate(b), .commit_url = getCommitUrl(b), .author = getGitOwner(b) };
 }
 
-fn amxxCflags(b: *std.Build, target: std.Build.ResolvedTarget, optimise: OptimizeMode) ![]const []const u8 {
+fn amxxCflags(b: *std.Build, target: std.Build.ResolvedTarget, optimise: std.builtin.Optimize) ![]const []const u8 {
     var cflags: std.ArrayList([]const u8) = .empty;
     try cflags.appendSlice(b.allocator, &.{
         "-std=c++17",
@@ -634,7 +623,7 @@ fn amxxCflags(b: *std.Build, target: std.Build.ResolvedTarget, optimise: Optimiz
         });
     }
 
-    if (optimise == OptimizeMode.ReleaseFast) {
+    if (optimise == .fast) {
         try cflags.appendSlice(b.allocator, &.{
             "-fomit-frame-pointer",        // free the frame-pointer register for general use
             "-funroll-loops",              // unroll hot loops to cut per-iteration branch overhead
@@ -668,7 +657,7 @@ fn buildHostUnitTests(b: *std.Build) !void {
         .name = "kz_global_api_tests",
         .root_module = b.createModule(.{
             .target = b.graph.host,
-            .optimize = OptimizeMode.Debug,
+            .optimize = .debug,
         }),
     });
     test_exe.root_module.addIncludePath(b.path("src/kz_global_api/include"));
