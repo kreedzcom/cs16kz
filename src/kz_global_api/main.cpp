@@ -88,6 +88,7 @@ void FN_AMXX_ATTACH()
     kz_api_ban_action  = register_cvar("kz_api_ban_action",  "0", FCVAR_EXTDLL | FCVAR_SPONLY);
     kz_api_cvar_checks = register_cvar("kz_api_cvar_checks", "1", FCVAR_EXTDLL | FCVAR_SPONLY);
     kz_api_fps_check   = register_cvar("kz_api_fps_check",   "0", FCVAR_EXTDLL | FCVAR_SPONLY);
+    kz_api_community_name = register_cvar("kz_api_community_name", "", FCVAR_EXTDLL | FCVAR_SPONLY);
 
     REG_SVR_COMMAND("kz_api", kz_api_cmd);
     kz_api_add_natives();

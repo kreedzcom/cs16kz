@@ -38,17 +38,23 @@ struct sections
     const uint8_t* events;
 
     size_t num_frames;
+    size_t frame_size;   /* krp_frame_size(header->version): 112 (v1) or 124 (v2) */
     size_t col_sizes[sizeof(krp_frame)];
 };
 
 extern error validate_header(const uint8_t* buf, size_t len);
 extern error map_sections(const uint8_t* body, size_t len, sections& out);
 
+/* Row-major .krpr -> uncompressed columnar .krpz body, and back (krp_sections.cpp). */
+extern error build_columnar(const std::vector<uint8_t>& krpr, std::vector<uint8_t>& out);
+extern error build_rowmajor(const sections& s, std::vector<uint8_t>& out);
+
 extern error compress(const std::vector<uint8_t>& krpr, std::vector<uint8_t>& out, int level);
 extern error decompress(const std::vector<uint8_t>& krpz, std::vector<uint8_t>& out);
 extern error zstd_decompress(const uint8_t* src, size_t len, std::vector<uint8_t>& out);
 
-/* Reconstructed-frame walk over a map_sections()'d body.
+/* Reconstructed-frame walk over a map_sections()'d body. Frames from a v1
+ * file are zero-extended to krp_frame (gametime/realtime read as 0).
  * on_frame(size_t idx, uint8_t type, const krp_frame&), on_event(size_t idx, uint8_t event). */
 template <typename FrameFn, typename EventFn>
 error for_each_record(const sections& s, FrameFn&& on_frame, EventFn&& on_event)
@@ -91,7 +97,7 @@ error for_each_record(const sections& s, FrameFn&& on_frame, EventFn&& on_event)
                     continue;
                 }
                 const size_t idx = block * 64 + bit;
-                if (idx >= sizeof(krp_frame))
+                if (idx >= s.frame_size)
                 {
                     continue;
                 }

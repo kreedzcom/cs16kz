@@ -19,7 +19,7 @@ error validate_header(const uint8_t* buf, size_t len)
     {
         return error::bad_magic;
     }
-    if (header.version != KRP_CURRENT_VERSION)
+    if (krp_frame_size(header.version) == 0)
     {
         return error::bad_version;
     }

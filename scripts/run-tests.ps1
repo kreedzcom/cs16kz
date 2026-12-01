@@ -15,6 +15,7 @@ $Exe = Join-Path $OutDir "kz_global_api_tests-$([Guid]::NewGuid()).exe"
 $Sources = @(
     "src/kz_global_api/kz_path_validate.cpp",
     "src/kz_global_api/krp_header_validate.cpp",
+    "src/kz_global_api/krp_sections.cpp",
     "src/kz_global_api/kz_replay_uid.cpp",
     "src/kz_global_api/test/test_main.cpp",
     "src/kz_global_api/test/path_validate_test.cpp",

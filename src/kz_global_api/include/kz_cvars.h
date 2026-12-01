@@ -31,6 +31,7 @@ extern cvar_t* kz_api_allow_pause;
 extern cvar_t* kz_api_ban_action;
 extern cvar_t* kz_api_cvar_checks;
 extern cvar_t* kz_api_fps_check;
+extern cvar_t* kz_api_community_name;
 
 extern const pr_cvar_t g_server_cvars[];
 extern const size_t g_server_cvars_size;
