@@ -68,6 +68,7 @@
     .paths = .{
         "build.zig",
         "build.zig.zon",
+        "scripts/report-module-checksum.zig",
         "src",
         "deps",
         // For example...

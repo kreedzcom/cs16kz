@@ -65,3 +65,5 @@ cvar_t* kz_api_bot_team = nullptr;
 cvar_t* kz_api_bot_use_cmd = nullptr;
 cvar_t* kz_api_allow_pause = nullptr;
 cvar_t* kz_api_ban_action = nullptr;
+cvar_t* kz_api_cvar_checks = nullptr;
+cvar_t* kz_api_fps_check = nullptr;

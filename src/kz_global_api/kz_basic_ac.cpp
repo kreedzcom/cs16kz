@@ -44,7 +44,7 @@ void kz_ac_frame()
         {
             continue;
         }
-        if ((current_time - g_last_query_time[i]) >= 10.0f)
+        if (kz_cvar_checks_enabled() && (current_time - g_last_query_time[i]) >= 10.0f)
         {
             for (size_t j = 0; j < g_player_cvars_size; ++j)
             {
@@ -54,7 +54,14 @@ void kz_ac_frame()
             }
             g_last_query_time[i] = current_time;
         }
-        if (ac_tick)
+        if (ac_tick && !kz_fps_check_enabled())
+        {
+            // Keep state clean so re-enabling starts from a fresh average.
+            g_wavg_fps[i] = 0.0f;
+            g_fps_warns[i] = 0;
+            g_total_frames[i] = 0;
+        }
+        else if (ac_tick)
         {
             g_wavg_fps[i] = (2.0f * g_wavg_fps[i] / 3.0f) + (1.0f * (static_cast<float>(g_total_frames[i]) / delta_time) / 3.0f);
             if (g_wavg_fps[i] > AC_MAX_FPS + EPSILON)
@@ -105,6 +112,11 @@ void kz_ac_postthink(int id, edict_t* pEdict)
 }
 void kz_ac_querycvar_result(const edict_t* pEdict, int requestId, const char* cvar, const char* value)
 {
+    if (!kz_cvar_checks_enabled())
+    {
+        return;
+    }
+
     uint32_t uid = static_cast<uint32_t>(requestId);
     if (~uid & 0x80000000)
     {

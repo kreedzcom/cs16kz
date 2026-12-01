@@ -5,6 +5,7 @@
 #include "kz_util.h"
 #include "kz_cvars.h"
 #include "kz_storage.h"
+#include "kz_self_hash.h"
 #include "kz_replay.h"
 #include <chrono>
 
@@ -44,7 +45,7 @@ static void kz_ws_build_hello(std::string& out)
     krp_header header = kz_rp_get_header(); // runs on the WS thread
 
     json_object_set_string(data_obj, "plugin_version", MODULE_VERSION);
-    json_object_set_string(data_obj, "plugin_checksum", MODULE_CHECKSUM);
+    json_object_set_string(data_obj, "plugin_checksum", kz_module_checksum());
     json_object_set_string(data_obj, "map_name", header.map.name);
 
     kz_ws_build_msg(WSMsgOut::HELLO, data_val, out, 0);
