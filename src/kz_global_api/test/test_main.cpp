@@ -64,6 +64,11 @@ static int test_upload_attempts()
 int main(void)
 {
     int failures = 0;
+    KzCaptureIntegrity capture;
+    if (capture.incomplete || !capture.mark_incomplete() || capture.mark_incomplete() || !capture.incomplete)
+        ++failures;
+    capture = {};
+    if (capture.incomplete) ++failures;
     failures += run_path_validate_tests();
     failures += run_krp_validate_tests();
     failures += run_replay_uid_tests();
