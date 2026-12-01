@@ -125,6 +125,16 @@ int run_krp_validate_tests(void)
     valid.version = KRP_CURRENT_VERSION;
     expect_error(krp::validate_header(reinterpret_cast<const uint8_t*>(&valid), sizeof(valid)), krp::error::ok);
 
+    auto check_string = [&](auto& field) {
+        std::memset(field, 'a', sizeof(field));
+        expect_error(krp::validate_header(reinterpret_cast<const uint8_t*>(&valid), sizeof(valid)), krp::error::corrupt_sections);
+        field[sizeof(field) - 1] = '\0';
+        expect_error(krp::validate_header(reinterpret_cast<const uint8_t*>(&valid), sizeof(valid)), krp::error::ok);
+    };
+    check_string(valid.player.name);
+    check_string(valid.player.steamid);
+    check_string(valid.map.name);
+
     /* Supported versions: 1 (legacy, read-only) and 2 (current). */
     expect(KRP_CURRENT_VERSION == 2);
     for (uint64_t version = 0; version <= 3; ++version)

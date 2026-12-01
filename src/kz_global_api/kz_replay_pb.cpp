@@ -7,6 +7,7 @@
 #include "kz_util.h"
 #include "kz_cvars.h"
 #include "kz_replay.h"
+#include "kz_playback_buttons.h"
 #include "kz_storage.h"
 #include "kz_natives.h"
 #include "kz_path_validate.h"
@@ -463,7 +464,7 @@ static void kz_bot_think(edict_t* pent)
     }
     else
     {
-        pent->v.button = (button | ~IN_USE);
+        pent->v.button = kz_playback_without_use(button, IN_USE);
     }
 
     static TraceResult Tr;
