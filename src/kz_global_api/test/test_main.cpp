@@ -6,6 +6,9 @@ static_assert(kz_playback_without_use(34, 32) == 2);
 static_assert(kz_playback_without_use(7, 32) == 7);
 #include "kz_publish_replay.h"
 #include <fstream>
+#include "kz_worker_queue.h"
+#include <cstdlib>
+#include <future>
 #include "kz_ws_protocol.h"
 #include "kz_run_state.h"
 #include "kz_upload_attempts.h"
@@ -63,6 +66,45 @@ static int test_upload_attempts()
     return !reconnect || attempts.is_current("run", reconnect);
 }
 
+static int test_writer_idle_wake()
+{
+    using namespace std::chrono_literals;
+    KzIdleWake wake;
+    std::atomic<bool> has_work{true};
+    // Work published while the writer is active must still be seen when it
+    // arms the wait. There is no notification to consume in this case.
+    wake.notify();
+    wake.wait([&] { return has_work.load(); });
+    has_work.store(false);
+
+    // Run once for work arriving at the wait boundary and once for shutdown.
+    for (const bool stopping : {false, true})
+    {
+        std::atomic<bool> stop{false};
+        std::promise<void> checked_empty;
+        auto boundary = checked_empty.get_future();
+        auto writer = std::async(std::launch::async, [&] {
+            bool first_check = true;
+            wake.wait([&] {
+                const bool ready = has_work.load() || stop.load();
+                if (first_check)
+                {
+                    first_check = false;
+                    checked_empty.set_value();
+                }
+                return ready;
+            });
+        });
+        if (boundary.wait_for(5s) != std::future_status::ready) std::abort();
+        (stopping ? stop : has_work).store(true);
+        wake.notify();
+        if (writer.wait_for(5s) != std::future_status::ready) std::abort();
+        writer.get();
+        has_work.store(false);
+    }
+    return 0;
+}
+
 int main(void)
 {
     int failures = 0;
@@ -87,10 +129,30 @@ int main(void)
     std::filesystem::create_directory(target);
     if (kz_publish_replay(target, write, fclose)) ++failures;
     std::filesystem::remove(target);
+    struct Slot {
+        int value = 0;
+        bool try_push(int item) {
+            if (value) return false;
+            value = item;
+            return true;
+        }
+    } slot;
+    std::mutex mutex;
+    std::condition_variable ready;
+    std::promise<void> checking;
+    auto consumer = std::async(std::launch::async, [&] {
+        std::unique_lock<std::mutex> lock(mutex);
+        checking.set_value();
+        return ready.wait_for(lock, std::chrono::seconds(5), [&] { return slot.value == 1; });
+    });
+    checking.get_future().wait();
+    if (!kz_enqueue_and_wake(slot, mutex, ready, 1) || !consumer.get() ||
+        kz_enqueue_and_wake(slot, mutex, ready, 2)) ++failures;
     failures += run_path_validate_tests();
     failures += run_krp_validate_tests();
     failures += run_replay_uid_tests();
     failures += test_upload_attempts();
+    failures += test_writer_idle_wake();
 
     if (failures != 0)
     {
