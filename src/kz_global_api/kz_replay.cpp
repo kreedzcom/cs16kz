@@ -6,6 +6,7 @@
 #include "kz_util.h"
 #include "kz_cvars.h"
 #include "kz_replay.h"
+#include "kz_publish_replay.h"
 #include "kz_run_state.h"
 #include "kz_storage.h"
 
@@ -657,15 +658,10 @@ static FILE* kz_rp_compress_file(const char* file)
     std::filesystem::path compressed_path(file);
     compressed_path.replace_extension(KRP_EXT_COMPRESSED);
 
-    FILE* out_fp = fopen(compressed_path.string().c_str(), "wb+");
-    if (!out_fp)
-    {
-        return nullptr;
-    }
-
-    fwrite(dst_buffer.data(), 1, dst_buffer.size(), out_fp);
-    rewind(out_fp);
-    return out_fp;
+    const bool published = kz_publish_replay(compressed_path, [&](FILE* fp) {
+        return fwrite(dst_buffer.data(), 1, dst_buffer.size(), fp) == dst_buffer.size();
+    }, fclose);
+    return published ? fopen(compressed_path.string().c_str(), "rb") : nullptr;
 }
 bool kz_rp_compress_replay(const std::filesystem::path& file)
 {
