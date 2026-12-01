@@ -179,6 +179,7 @@ void FN_StartFrame()
         RETURN_META(MRES_IGNORED);
     }
     kz_log_flush(50000000);
+    kz_rp_flush_terminals();
     kz_ac_frame();
     kz_ws_run_tasks(5);
     kz_pb_frame();

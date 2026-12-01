@@ -13,6 +13,8 @@ static_assert(kz_playback_without_use(7, 32) == 7);
 #include "kz_run_state.h"
 #include "kz_upload_attempts.h"
 
+static_assert(!kz_run_accepts_events(KzRunState::Finalizing));
+static_assert(!kz_run_can_pause(KzRunState::Finalizing, true));
 static_assert(!kz_run_accepts_events(KzRunState::Idle));
 static_assert(kz_run_accepts_events(KzRunState::Recording));
 static_assert(!kz_run_accepts_events(KzRunState::Paused));
@@ -105,6 +107,43 @@ static int test_writer_idle_wake()
     return 0;
 }
 
+static int test_terminal_retry()
+{
+    for (const auto initial : {KzRunState::Recording, KzRunState::Paused})
+    {
+        const int action = initial == KzRunState::Recording ? 1 : 2;
+        const int other_action = 3 - action;
+        auto state = initial;
+        int pending = 0;
+        int delivered = 0;
+        auto full = [](int) { return false; };
+        auto enqueue = [&](int packet) { delivered += packet; return true; };
+
+        if (!kz_accept_terminal(state, pending, action, full) ||
+            state != KzRunState::Finalizing ||
+            kz_accept_terminal(state, pending, other_action, enqueue) ||
+            kz_flush_terminal(state, pending, full) ||
+            state != KzRunState::Finalizing || delivered != 0)
+        {
+            return 1;
+        }
+        if (!kz_flush_terminal(state, pending, enqueue) ||
+            state != KzRunState::Idle || delivered != action ||
+            !kz_flush_terminal(state, pending, enqueue) ||
+            kz_accept_terminal(state, pending, other_action, enqueue) || delivered != action)
+        {
+            return 1;
+        }
+        state = KzRunState::Recording;
+        if (!kz_accept_terminal(state, pending, other_action, enqueue) ||
+            state != KzRunState::Idle || delivered != 3)
+        {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int main(void)
 {
     int failures = 0;
@@ -153,6 +192,7 @@ int main(void)
     failures += run_replay_uid_tests();
     failures += test_upload_attempts();
     failures += test_writer_idle_wake();
+    failures += test_terminal_retry();
 
     if (failures != 0)
     {

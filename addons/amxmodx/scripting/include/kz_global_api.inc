@@ -46,6 +46,7 @@ native kz_api_run_unpaused(id);
 /**
  * Notifies the API that a run has been rejected or invalidated.
  * @param delete_file   If true, tells the backend to discard local replay data.
+ * @return              1 when accepted for processing, 0 otherwise.
  */
 native kz_api_run_rejected(id, bool:delete_file);
 
@@ -63,6 +64,7 @@ native kz_api_run_rejected(id, bool:delete_file);
  *                      the replay filename, which is normally the gocheck flag
  *                      (0 or 1). 0 = no change (default). Pass a character that is
  *                      safe in a filename.
+ * @return              1 when accepted for processing, 0 otherwise.
  */
 native kz_api_run_finished(id, Float:time, bool:submit_run = true, char_prefix = 0);
 

@@ -89,6 +89,7 @@ extern int kz_rp_run_unpaused(int id);
 extern int kz_rp_run_rejected(int id, bool delete_file);
 extern int kz_rp_run_finished(int id, float time, bool submit_run, uint8_t char_prefix);
 
+extern void kz_rp_flush_terminals();
 extern void kz_rp_init(void);
 extern void kz_rp_uninit(void);
 extern void kz_rp_update_header(void);
