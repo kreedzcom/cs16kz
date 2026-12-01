@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: kreedzcom/kz-global-api
-          ref: 2922ebde180edd469872b7d1be4338f588808b46
+          ref: ac00e16cf470e950ed4a2f9b7e5c0d3e99a01695 # kz-global-api PR #9 adds KRP v2 validation.
           path: companion-api
       - uses: goto-bus-stop/setup-zig@v2
         with:
