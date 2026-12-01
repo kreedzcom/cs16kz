@@ -1,5 +1,6 @@
 package kz.global.api.ws.handlers
 
+import com.github.luben.zstd.Zstd
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
@@ -28,6 +29,8 @@ import org.jetbrains.exposed.v1.jdbc.insert
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.test.*
 import kotlin.uuid.Uuid
 
@@ -98,9 +101,18 @@ class NativeReplayContractTest {
         assertEquals(3, r2.putCalls.size)
         assertEquals(2, r2.putCalls.count { (key, _) -> key.startsWith("replays/$stagedProId/") })
         assertEquals(3, r2.putCalls.map { it.first }.toSet().size)
-        for (label in listOf("pro", "nub")) {
+        val storedTimes = transaction {
+            MapRecordsTable.selectAll().associate { it[MapRecordsTable.localUid] to it[MapRecordsTable.timeMs] }
+        }
+        for ((label, run) in listOf("pro" to pro, "nub" to nub)) {
             val expected = File(fixtures, "$label.krpz").readBytes()
             assertTrue(r2.putCalls.any { (_, bytes) -> bytes.contentEquals(expected) })
+            val body = Zstd.decompress(expected, Zstd.getFrameContentSize(expected).toInt())
+            val header = ByteBuffer.wrap(body).order(ByteOrder.LITTLE_ENDIAN)
+            assertEquals(2L, header.getLong(8))
+            val reportedTime = header.getInt(213).toUInt().toLong()
+            assertEquals(run.localUid.split('_')[1].toLong(), reportedTime)
+            assertEquals(reportedTime, storedTimes[run.localUid])
         }
         transaction {
             assertEquals(2L, MapRecordsTable.selectAll().count())

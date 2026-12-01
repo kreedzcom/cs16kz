@@ -17,7 +17,7 @@ All multi-byte fields are little-endian (native x86). Every on-disk struct is `#
 
 ## 1. File header (`krp_header`)
 
-Both `.krpr` and `.krpz` begin with a fixed **256-byte** header (213 bytes of fields + a 43-byte reserved pad). It is written once at run start and patched in place afterwards (nickname, checkpoint/teleport counts).
+Both `.krpr` and `.krpz` begin with a fixed **256-byte** header (217 bytes of fields + a 39-byte reserved pad). It is written at run start and patched in place at finish with the nickname, checkpoint and teleport counts, and reported run time.
 
 | Offset | Field | Type | Size | Notes |
 |-------:|-------|------|-----:|-------|
@@ -37,7 +37,8 @@ Both `.krpr` and `.krpz` begin with a fixed **256-byte** header (213 bytes of fi
 | 181 | `size_data` | `uint32` | 4 | **`.krpz` only** — total length of the column data streams |
 | 185 | `size_events` | `uint32` | 4 | **`.krpz` only** — length of the events stream |
 | 189 | `community_name` | `char[24]` | 24 | **v2+** — server's `kz_api_community_name` at map load (23 chars + NUL). Zero in v1 files |
-| 213 | `reserved` | `uint8[43]` | 43 | Zero-filled; pads the header to 256 bytes (body begins at `0x100`) |
+| 213 | `run_time_ms` | `uint32` | 4 | **v2+** — time reported to `kz_api_run_finished`, converted to whole milliseconds by truncation. Zero means unavailable, including v1 and earlier v2 files |
+| 217 | `reserved` | `uint8[39]` | 39 | Zero-filled; pads the header to 256 bytes (body begins at `0x100`) |
 
 The four `size_*` fields are `0` in a raw `.krpr`; they are filled in during reorganization and describe the section lengths of the columnar `.krpz` body.
 
@@ -45,7 +46,7 @@ The four `size_*` fields are `0` in a raw `.krpr`; they are filled in during reo
 
 | Version | Status | Header | Frame |
 |--------:|--------|--------|-------|
-| `2` | Written and read | `community_name` at offset 189, 43 bytes reserved | 124 bytes (`glbvars` = `frametime`, `gametime`, `realtime`) |
+| `2` | Written and read | `community_name` at offset 189, `run_time_ms` at 213, 39 bytes reserved | 124 bytes (`glbvars` = `frametime`, `gametime`, `realtime`) |
 | `1` | Read only | Offsets 189–255 reserved (zero) | 112 bytes (`glbvars` = `frametime` only) |
 | `0` | Rejected | 189 bytes, no `reserved` block | — |
 
@@ -195,7 +196,7 @@ The run time and the `MM:SS.cc` timer string are parsed from the **filename** �
 ## 7. Quick reference
 
 - Magic: `0x4B52502146494C45` (`"KRP!FILE"`), current version `2`; version `1` is still read.
-- Header: 256 bytes (213 fields + 43 reserved), packed, little-endian; body begins at `0x100`.
+- Header: 256 bytes (217 bytes of fields + 39 reserved), packed, little-endian. The body begins at `0x100`.
 - Frame: 124 bytes = `usercmd` (48) + `entvars` (60) + `glbvars` (16). v1 frames are 112 bytes (`glbvars` = 4).
 - Delta mask: `krp_mask` = 2×`uint64` (16 bytes / 128 bits), one bit per frame byte, XOR diffs.
 - Frame types: `0` EVENT, `1` DELTA, `2` KEYFRAME. First frame is always a keyframe.

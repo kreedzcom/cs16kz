@@ -1,8 +1,10 @@
 #include "krp_codec.h"
+#include "krp_run_time.h"
 #include "krp_start_events.h"
 #include "kz_replay_log_field.h"
 
 #include <cstring>
+#include <limits>
 #include <vector>
 
 static int g_failures = 0;
@@ -32,6 +34,7 @@ static std::vector<uint8_t> make_krpr(uint64_t version)
     krp_header header = {};
     header.magic   = KRP_MAGIC;
     header.version = version;
+    header.run_time_ms = version == 2 ? 12345 : 0;
 
     std::vector<uint8_t> raw(sizeof(header));
     memcpy(raw.data(), &header, sizeof(header));
@@ -69,6 +72,7 @@ static void check_version_roundtrip(uint64_t version)
     expect(s.frame_size == frame_size);
     expect(s.num_frames == 2);
     expect(s.header->size_data == frame_size + 2);
+    expect(s.header->run_time_ms == (version == 2 ? 12345u : 0u));
 
     std::vector<krp_frame> frames;
     std::vector<uint8_t> events;
@@ -151,6 +155,15 @@ int run_krp_validate_tests(void)
 
     check_version_roundtrip(1);
     check_version_roundtrip(2);
+
+    expect(krp_run_time_ms(12.34575f) == 12345u);
+    expect(krp_run_time_ms(0.0f) == 0u);
+    expect(krp_run_time_ms(4294967.0f) == 4294967040u);
+    expect(!krp_run_time_ms(-0.25f));
+    expect(!krp_run_time_ms(std::numeric_limits<float>::quiet_NaN()));
+    expect(!krp_run_time_ms(std::numeric_limits<float>::infinity()));
+    expect(!krp_run_time_ms(std::numeric_limits<float>::max()));
+    expect(!krp_run_time_ms(4294967.5f));
 
     expect(kz_replay_log_field("KZ Club") == "KZ Club");
     expect(kz_replay_log_field("KZ\0hidden") == "KZ");

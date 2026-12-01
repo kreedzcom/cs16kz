@@ -24,7 +24,7 @@
  *   - magic and version sit at fixed offsets 0 and 8 in every version.
  *   - Readers must validate magic == KRP_MAGIC and reject unknown versions.
  *   - version 2 (current): 124-byte krp_frame (krp_glbvars gains gametime and
- *     realtime) and krp_header.community_name carved from reserved[].
+ *     realtime) with community_name and run_time_ms carved from reserved[].
  *   - version 1: 112-byte krp_frame (krp_glbvars is frametime only) and no
  *     community_name (those bytes are zero-filled reserved). A v1 frame is a
  *     byte-exact prefix of a v2 frame, so readers decode v1 with a 112-byte
@@ -189,7 +189,7 @@ typedef struct
     krp_glbvars glb;   /* 16 */
 } krp_frame;
 
-/* Fixed 256-byte file header (213 bytes of fields + 43 reserved). Present at
+/* Fixed 256-byte file header (217 bytes of fields + 39 reserved). Present at
  * the start of both .krpr and .krpz.
  *
  * NOTE: keep field offsets byte-stable. Reordering or resizing an existing
@@ -218,7 +218,9 @@ typedef struct
     char     community_name[24];  /* v2+: kz_api_community_name, NUL-terminated
                                    * (23 chars max). Zero in v1 files.       */
 
-    uint8_t  reserved[43];  /* zero-filled; pads header to 256 bytes.
+    uint32_t run_time_ms;  /* v2+: time reported at finish, 0 if unavailable. */
+
+    uint8_t  reserved[39];  /* zero-filled; pads header to 256 bytes.
                              * carve future additive fields from here. */
 } krp_header;
 
@@ -238,6 +240,8 @@ KRP_STATIC_ASSERT(offsetof(krp_frame, glb) + offsetof(krp_glbvars, gametime) == 
                   "v2 frame fields must start right after the v1 frame");
 KRP_STATIC_ASSERT(offsetof(krp_header, community_name) == 189,
                   "community_name must start where v1 reserved[] started");
+KRP_STATIC_ASSERT(offsetof(krp_header, run_time_ms) == 213,
+                  "run_time_ms must immediately follow community_name");
 
 /* The delta mask must have at least one bit per byte of krp_frame. */
 KRP_STATIC_ASSERT(sizeof(krp_mask) * 8 >= sizeof(krp_frame),
