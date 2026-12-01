@@ -51,6 +51,8 @@ The four `size_*` fields are `0` in a raw `.krpr`; they are filled in during reo
 
 A v1 frame is a byte-for-byte prefix of a v2 frame: v2 only appends `gametime` and `realtime` at the end. Readers take the frame size from the version (`krp_frame_size()` in `krp_format.h`) and decode v1 files with 112-byte frames, so `gametime` and `realtime` read as `0`. This matters for keyframes, whose mask is all-ones: a reader must ignore mask bits at or past the frame size. Older replays are not migrated; v1 files are played and uploaded as they are.
 
+Before deploying a module that writes v2, deploy a backend that accepts both versions and update game-server and web playback readers that receive shared replays. A v1-only backend rejects v2 uploads, and v1-only readers cannot play v2 replays.
+
 ---
 
 ## 2. Frame payload (`krp_frame`)

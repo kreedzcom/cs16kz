@@ -1,5 +1,6 @@
 #include "krp_codec.h"
 #include "krp_start_events.h"
+#include "kz_replay_log_field.h"
 
 #include <cstring>
 #include <vector>
@@ -150,6 +151,13 @@ int run_krp_validate_tests(void)
 
     check_version_roundtrip(1);
     check_version_roundtrip(2);
+
+    expect(kz_replay_log_field("KZ Club") == "KZ Club");
+    expect(kz_replay_log_field("KZ\0hidden") == "KZ");
+    expect(kz_replay_log_field("KZ\r\n\t\x1b\x7f\\") == "KZ\\x0d\\x0a\\x09\\x1b\\x7f\\\\");
+    expect(kz_replay_log_field("\xc3\xa9") == "\\xc3\\xa9");
+    const char unterminated[] = {'K', 'Z'};
+    expect(kz_replay_log_field(unterminated) == "KZ");
 
     KrpStartEvents start;
     expect(!start.has_frame);
