@@ -14,6 +14,7 @@
 #include "kz_replay_uid.h"
 
 #include "krp_codec.h"
+#include "kz_replay_log_field.h"
 
 #include <algorithm>
 
@@ -772,10 +773,10 @@ static void print_header(const krp_header& header)
     kz_log(&g_pb_parse_log, "[PARSE] Header -> magic:             0x%llX",      static_cast<unsigned long long>(header.magic));
     kz_log(&g_pb_parse_log, "[PARSE] Header -> version:           %llu",        static_cast<unsigned long long>(header.version));
     kz_log(&g_pb_parse_log, "---------------------------------------------------------");
-    kz_log(&g_pb_parse_log, "[PARSE] Header -> player -> name:    %s",          header.player.name);
-    kz_log(&g_pb_parse_log, "[PARSE] Header -> player -> steamid: %s",          header.player.steamid);
+    kz_log(&g_pb_parse_log, "[PARSE] Header -> player -> name:    %s",          kz_replay_log_field(header.player.name).c_str());
+    kz_log(&g_pb_parse_log, "[PARSE] Header -> player -> steamid: %s",          kz_replay_log_field(header.player.steamid).c_str());
     kz_log(&g_pb_parse_log, "---------------------------------------------------------");
-    kz_log(&g_pb_parse_log, "[PARSE] Header -> map -> name:       %s",          header.map.name);
+    kz_log(&g_pb_parse_log, "[PARSE] Header -> map -> name:       %s",          kz_replay_log_field(header.map.name).c_str());
     kz_log(&g_pb_parse_log, "[PARSE] Header -> map -> checksum:   %u",          header.map.checksum);
     kz_log(&g_pb_parse_log, "---------------------------------------------------------");
     kz_log(&g_pb_parse_log, "[PARSE] Header -> timestamp:         %s",          get_timestamp_string(header.timestamp, false).c_str());
@@ -783,9 +784,8 @@ static void print_header(const krp_header& header)
     kz_log(&g_pb_parse_log, "[PARSE] Header -> server_port:       %u",          header.server_port);
     if (header.version >= 2)
     {
-        // Untrusted (downloaded) header: bound the read, the field may lack a NUL.
-        kz_log(&g_pb_parse_log, "[PARSE] Header -> community_name:    %.*s",
-            static_cast<int>(sizeof(header.community_name)), header.community_name);
+        kz_log(&g_pb_parse_log, "[PARSE] Header -> community_name:    %s",
+            kz_replay_log_field(header.community_name).c_str());
     }
     kz_log(&g_pb_parse_log, "---------------------------------------------------------");
     kz_log(&g_pb_parse_log, "[PARSE] Header -> size_types:        %u",          header.size_types);

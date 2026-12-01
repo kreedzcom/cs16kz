@@ -16,6 +16,7 @@
 #include <filesystem>
 
 #include "krp_codec.h"
+#include "krp_run_time.h"
 #include "krp_start_events.h"
 
 #ifdef _WIN32
@@ -451,32 +452,6 @@ bool kz_rp_compress_and_upload_async(ws_upload upr)
 }
 /***************************************************************************************************************/
 /***************************************************************************************************************/
-static uint64_t kz_rp_timestamp_from_header(FILE* fp)
-{
-    if (!fp)
-    {
-        return 0;
-    }
-
-    long current_pos = ftell(fp);
-    if (current_pos < 0)
-    {
-        return 0;
-    }
-
-    size_t ts_offset = offsetof(krp_header, timestamp);
-    uint64_t ts = 0;
-
-    if (fseek(fp, (long)ts_offset, SEEK_SET) == 0)
-    {
-        if (fread(&ts, sizeof(uint64_t), 1, fp) != 1)
-        {
-            ts = 0;
-        }
-    }
-    fseek(fp, current_pos, SEEK_SET);
-    return ts;
-}
 std::string kz_rp_mapname_from_header(FILE* fp)
 {
     if (!fp)
@@ -896,33 +871,51 @@ static void kz_rp_writer_thread(void)
                 {
                     if (s_fd[id])
                     {
-                        if (!s_start_events[id].has_frame)
-                        {
-                            kz_log(&g_replay_writer_log, "[KRP] Discarding finish without a captured frame for player (%d)", id);
+                        const auto discard_capture = [&] {
                             fclose(s_fd[id]);
                             s_fd[id] = nullptr;
                             unlink(s_filepath[id]);
                             s_start_events[id].reset();
+                        };
+                        if (!s_start_events[id].has_frame)
+                        {
+                            kz_log(&g_replay_writer_log, "[KRP] Discarding finish without a captured frame for player (%d)", id);
+                            discard_capture();
                             break;
                         }
-                        char new_path[255];
-                        krp_signal* sig     = reinterpret_cast<krp_signal*>(s_curr->data);
-                        std::string mapname = kz_rp_mapname_from_header(s_fd[id]);
+                        const auto* sig = reinterpret_cast<const krp_signal*>(s_curr->data);
+                        const auto run_time_ms = krp_run_time_ms(sig->time);
+                        if (!run_time_ms)
+                        {
+                            kz_log(&g_replay_writer_log, "[KRP] Discarding invalid finish time for player (%d)", id);
+                            discard_capture();
+                            break;
+                        }
 
-                        if (!kz_ws_valid_replay_segment(sig->steamid_short) || !kz_ws_valid_replay_segment(mapname.c_str()))
+                        krp_header header;
+                        FILE* fp = s_fd[id];
+                        if (fseek(fp, 0, SEEK_SET) != 0 || fread(&header, sizeof(header), 1, fp) != 1)
+                        {
+                            kz_log(&g_replay_writer_log, "[KRP] Failed to read finish header for player (%d)", id);
+                            discard_capture();
+                            break;
+                        }
+                        const char* mapname = header.map.name;
+                        if (!kz_ws_valid_replay_segment(sig->steamid_short) ||
+                            !memchr(mapname, '\0', sizeof(header.map.name)) ||
+                            !kz_ws_valid_replay_segment(mapname))
                         {
                             kz_log(&g_replay_writer_log, "[KRP] ERROR: Invalid steamid or map name for player (%d)", id);
-                            fclose(s_fd[id]);
-                            s_fd[id] = nullptr;
-                            unlink(s_filepath[id]);
+                            discard_capture();
                             break;
                         }
 
                         char uid_str[64];
                         char ts_str[16];
 
-                        to_base36(kz_rp_timestamp_from_header(s_fd[id]), ts_str, sizeof(ts_str));
-                        snprintf(uid_str, sizeof(uid_str), "%d_%08u_%s_%s", (s_gochecks[id] > 0 ? 1:0), static_cast<uint32_t>(sig->time * 1000.0f), sig->steamid_short, ts_str);
+                        to_base36(header.timestamp, ts_str, sizeof(ts_str));
+                        snprintf(uid_str, sizeof(uid_str), "%d_%08u_%s_%s",
+                            s_gochecks[id] > 0 ? 1 : 0, *run_time_ms, sig->steamid_short, ts_str);
 
                         const uint8_t prefix = kz_replay_filename_prefix(sig->prefix);
                         if (prefix != 0)
@@ -932,26 +925,24 @@ static void kz_rp_writer_thread(void)
 
                         std::filesystem::path npath = g_data_dir / "kz_global" / "replays" / uid_str;
                         npath.replace_extension(KRP_EXT_RAW);
+                        char new_path[255];
                         snprintf(new_path, sizeof(new_path), "%s", npath.string().c_str());
 
-                        fseek(s_fd[id], 0, SEEK_SET);
-
-                        krp_header temp_header;
-                        if (fread(&temp_header, sizeof(krp_header), 1, s_fd[id]) == 1)
-                        {
-                            strncpy(temp_header.player.name, sig->nickname, sizeof(temp_header.player.name) - 1);
-                            temp_header.player.name[sizeof(temp_header.player.name) - 1] = '\0';
-
-                            temp_header.run.checkpoints = s_checkpoints[id];
-                            temp_header.run.teleports   = s_gochecks[id];
-
-                            fseek(s_fd[id], 0, SEEK_SET);
-                            fwrite(&temp_header, sizeof(krp_header), 1, s_fd[id]);
-                            fflush(s_fd[id]);
-                        }
-
-                        fclose(s_fd[id]);
+                        snprintf(header.player.name, sizeof(header.player.name), "%s", sig->nickname);
+                        header.run.checkpoints = s_checkpoints[id];
+                        header.run.teleports = s_gochecks[id];
+                        header.run_time_ms = *run_time_ms;
+                        const bool header_written = fseek(fp, 0, SEEK_SET) == 0 &&
+                            fwrite(&header, sizeof(header), 1, fp) == 1 && fflush(fp) == 0;
+                        const int close_status = fclose(fp);
                         s_fd[id] = nullptr;
+                        if (!header_written || close_status != 0)
+                        {
+                            kz_log(&g_replay_writer_log, "[KRP] Failed to finalize replay header for player (%d)", id);
+                            unlink(s_filepath[id]);
+                            s_start_events[id].reset();
+                            break;
+                        }
 
                         if (rename(s_filepath[id], new_path) == 0)
                         {
@@ -982,8 +973,8 @@ static void kz_rp_writer_thread(void)
                             snprintf(steamid, sizeof(steamid), "STEAM_%c:%c:%s", sig->steamid_short[0], sig->steamid_short[1], sig->steamid_short + 2);
 
                             json_object_set_string(data_obj, "steamid",     steamid);
-                            json_object_set_string(data_obj, "map_name",    mapname.c_str());
-                            json_object_set_number(data_obj, "time_ms",     (double)(int64_t)(sig->time * 1000.0f));
+                            json_object_set_string(data_obj, "map_name",    mapname);
+                            json_object_set_number(data_obj, "time_ms",     static_cast<double>(*run_time_ms));
                             json_object_set_number(data_obj, "checkpoints", s_checkpoints[id]);
                             json_object_set_number(data_obj, "gochecks",    s_gochecks[id]);
                             json_object_set_string(data_obj, "local_uid",   uid_str);

@@ -18,6 +18,7 @@ static void write_fixture(const std::filesystem::path& directory, const char* na
     std::strcpy(header.map.name, "kz_contract");
     header.run.checkpoints = nub ? 1 : 0;
     header.run.teleports = nub ? 1 : 0;
+    header.run_time_ms = nub ? 25000 : 20000;
 
     std::vector<uint8_t> raw(sizeof(header));
     std::memcpy(raw.data(), &header, sizeof(header));
