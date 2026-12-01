@@ -2,7 +2,6 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const assert = std.debug.assert;
-const Md5 = std.crypto.hash.Md5;
 const Io = std.Io;
 
 /// Version strings derived once from git.
@@ -36,12 +35,13 @@ const ModuleOptions = struct {
 const ModuleContext = struct {
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimise: std.builtin.OptimizeMode,
+    optimise: std.builtin.Optimize,
     versions: Versions,
     cflags: []const []const u8,
     metamod: *std.Build.Dependency,
     hlsdk: *std.Build.Dependency,
     memtools: *std.Build.Step.Compile,
+    report_checksum: *std.Build.Step.Compile,
 
     fn addModule(ctx: ModuleContext, io: Io, opts: ModuleOptions) !*std.Build.Step.Compile {
         const b = ctx.b;
@@ -77,13 +77,16 @@ const ModuleContext = struct {
         lib.root_module.addCSourceFiles(.{ .root = b.path(opts.dir), .files = opts.sources, .flags = ctx.cflags });
 
         // Install under the AMXX filename directly (Zig would otherwise prefix "lib" on the .so).
-        const install = b.addInstallArtifact(lib, .{
-            .dest_sub_path = b.fmt("{s}{s}", .{ art_name, if (is_linux) ".so" else ".dll" }),
-        });
-        b.getInstallStep().dependOn(&install.step);
+        const filename = b.fmt("{s}{s}", .{ art_name, if (is_linux) ".so" else ".dll" });
+        const install = b.addInstallArtifact(lib, .{ .dest_sub_path = filename });
 
         // Print the MD5 of the installed binary -- the value the module reports in HELLO.
-        const report = ReportChecksum.create(b, install, opts.name, ctx.versions.full);
+        const report = b.addRunArtifact(ctx.report_checksum);
+        report.setName(b.fmt("report checksum {s}", .{opts.name}));
+        report.stdio = .inherit;
+        report.addFileArg(b.graph.path(if (is_linux) .install_lib else .install_bin, filename));
+        report.addArgs(&.{ opts.name, ctx.versions.full });
+        report.step.dependOn(&install.step);
         b.getInstallStep().dependOn(&report.step);
 
         return lib;
@@ -176,14 +179,14 @@ pub fn build(b: *std.Build) !void
 	// parson
 	const dep_parson = b.dependency("parson", .{
 		.target = target,
-		.optimize = .ReleaseFast,
+		.optimize = .fast,
 	});
 
 	const parson = b.addLibrary(.{
 		.name = "parson",
 		.root_module = b.createModule(.{
 			.target = target,
-			.optimize = .ReleaseFast,
+			.optimize = .fast,
 			.link_libc = true,
 		}),
 	});
@@ -201,14 +204,14 @@ pub fn build(b: *std.Build) !void
 	// sqlitecpp (bundles sqlite3/sqlite3.c, so no separate system sqlite3 link is needed)
 	const dep_sqlitecpp = b.dependency("sqlitecpp", .{
 		.target = target,
-		.optimize = .ReleaseFast,
+		.optimize = .fast,
 	});
 
 	const sqlitecpp = b.addLibrary(.{
 		.name = "sqlitecpp",
 		.root_module = b.createModule(.{
 			.target = target,
-			.optimize = .ReleaseFast,
+			.optimize = .fast,
 			.link_libc = true,
 		}),
 	});
@@ -237,7 +240,7 @@ pub fn build(b: *std.Build) !void
 	// mbedtls
 	const dep_mbedtls = b.dependency("mbedtls", .{
 		.target = target,
-		.optimize = .ReleaseFast,
+		.optimize = .fast,
 	});
 
 	const dep_mbedtls_c = dep_mbedtls.builder.dependency("mbedtls", .{});
@@ -245,20 +248,20 @@ pub fn build(b: *std.Build) !void
 	// zstd
 	const dep_zstd = b.dependency("zstd", .{
 		.target = target,
-		.optimize = .ReleaseFast,
+		.optimize = .fast,
 	});
 
 	// ixwebsocket (USE_TLS via mbedtls)
 	const dep_ixwebsocket = b.dependency("ixwebsocket", .{
 		.target = target,
-		.optimize = .ReleaseFast,
+		.optimize = .fast,
 	});
 
 	const ixwebsocket = b.addLibrary(.{
 		.name = "ixwebsocket",
 		.root_module = b.createModule(.{
 			.target = target,
-			.optimize = .ReleaseFast,
+			.optimize = .fast,
 			.link_libc = true,
 		}),
 	});
@@ -306,22 +309,14 @@ pub fn build(b: *std.Build) !void
 		}
 	});
 
-	var mbedtlsVersionGreaterThan3: bool = true;
-
-	dep_mbedtls_c.path("").getPath3(b, null).access(io, "include/mbedtls/build_info.h",  .{}) catch {
-		mbedtlsVersionGreaterThan3 = false;
-	};
-
 	ixwebsocket.root_module.addCMacro("IXWEBSOCKET_USE_TLS", "");
 	ixwebsocket.root_module.addCMacro("IXWEBSOCKET_USE_MBED_TLS", "");
-	if (mbedtlsVersionGreaterThan3)
-	{
-		ixwebsocket.root_module.addCMacro("IXWEBSOCKET_USE_MBED_TLS_MIN_VERSION_3", "");
-	}
+	// The mbedTLS dependency in build.zig.zon is pinned to 3.x.
+	ixwebsocket.root_module.addCMacro("IXWEBSOCKET_USE_MBED_TLS_MIN_VERSION_3", "");
 
 	ixwebsocket.root_module.addIncludePath(dep_ixwebsocket.path(""));
 	ixwebsocket.root_module.addIncludePath(dep_ixwebsocket.path("ixwebsocket/"));
-	ixwebsocket.root_module.addIncludePath(dep_mbedtls.path(""));
+	ixwebsocket.root_module.addIncludePath(dep_mbedtls_c.path("include"));
 	if (target.result.os.tag == .linux)
 	{
 		ixwebsocket.root_module.addSystemIncludePath(.{.cwd_relative = "/usr/include/"});
@@ -344,7 +339,7 @@ pub fn build(b: *std.Build) !void
 		.name = "memtools",
 		.root_module = b.createModule(.{
 			.target = target,
-			.optimize = .ReleaseFast,
+			.optimize = .fast,
 			.link_libc = true,
 		}),
 	});
@@ -375,6 +370,14 @@ pub fn build(b: *std.Build) !void
 		.metamod = dep_metamod,
 		.hlsdk = dep_hlsdk,
 		.memtools = memtools,
+        .report_checksum = b.addExecutable(.{
+            .name = "report-module-checksum",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("scripts/report-module-checksum.zig"),
+                .target = b.graph.host,
+                .optimize = .fast,
+            }),
+        }),
 	};
 
 	// kz_global_api -- main module: WebSocket client, SQLite storage, replay codecs, ReHLDS hooks.
@@ -424,7 +427,7 @@ pub fn build(b: *std.Build) !void
 	}
 
 	// kz_base -- second module (2nd binary). Shares the glue/SDK headers; links no heavy deps yet.
-	const kz_base = try ctx.addModule(io, .{
+	_ = try ctx.addModule(io, .{
 		.name = "kz_base",
 		.dir = "src/kz_base",
 		.sources = &.{
@@ -436,66 +439,7 @@ pub fn build(b: *std.Build) !void
                     "main.cpp"
                 }
 	});
-
-	var cdb_targets: std.ArrayList(*std.Build.Step.Compile) = .empty;
-	try cdb_targets.append(b.allocator, kz_global_api);
-	try cdb_targets.append(b.allocator, kz_base);
-	const zcc = @import("compile_commands");
-	_ = zcc.createStep(b, "cdb", try cdb_targets.toOwnedSlice(b.allocator));
 }
-
-/// After install: prints "  <name> <version> md5 <hash>" for the installed binary.
-/// CI and release workflows parse this line ($1 name, $3 "md5", $4 hash), and the
-/// module computes the same MD5 of its own file at load (kz_self_hash.cpp).
-const ReportChecksum = struct {
-    step: std.Build.Step,
-    install: *std.Build.Step.InstallArtifact,
-    name: []const u8,
-    version: []const u8,
-
-    fn create(b: *std.Build, install: *std.Build.Step.InstallArtifact, name: []const u8, version: []const u8) *ReportChecksum {
-        const self = b.allocator.create(ReportChecksum) catch @panic("OOM");
-        self.* = .{
-            .step = std.Build.Step.init(.{
-                .id = .custom,
-                .name = b.fmt("report checksum {s}", .{name}),
-                .owner = b,
-                .makeFn = make,
-            }),
-            .install = install,
-            .name = name,
-            .version = version,
-        };
-        self.step.dependOn(&install.step);
-        return self;
-    }
-
-    fn make(step: *std.Build.Step, options: std.Build.Step.MakeOptions) anyerror!void {
-        _ = options;
-        const self: *ReportChecksum = @fieldParentPtr("step", step);
-        const io = step.owner.graph.io;
-        const path = self.install.artifact.installed_path orelse return error.ModuleNotInstalled;
-
-        const file = try std.Io.Dir.cwd().openFile(io, path, .{});
-        defer file.close(io);
-
-        var md5 = Md5.init(.{});
-        var buffer: [65536]u8 = undefined;
-        while (true) {
-            const bytes_read = file.readStreaming(io, &.{&buffer}) catch |err| switch (err) {
-                error.EndOfStream => break,
-                else => return err,
-            };
-            if (bytes_read == 0) break;
-            md5.update(buffer[0..bytes_read]);
-        }
-        var digest: [Md5.digest_length]u8 = undefined;
-        md5.final(&digest);
-
-        const hex = std.fmt.bytesToHex(digest, .lower);
-        std.debug.print("  {s:<14} {s:<26} md5 {s}\n", .{ self.name, self.version, &hex });
-    }
-};
 
 fn getBuildDate(b: *std.Build) []const u8 {
     const res = std.process.run(b.allocator, b.graph.io, .{
@@ -625,7 +569,7 @@ fn computeVersions(b: *std.Build) Versions {
     return .{ .full = full, .major = major, .minor = minor, .patch = patch, .date = getBuildDate(b), .commit_url = getCommitUrl(b), .author = getGitOwner(b) };
 }
 
-fn amxxCflags(b: *std.Build, target: std.Build.ResolvedTarget, optimise: std.builtin.OptimizeMode) ![]const []const u8 {
+fn amxxCflags(b: *std.Build, target: std.Build.ResolvedTarget, optimise: std.builtin.Optimize) ![]const []const u8 {
     var cflags: std.ArrayList([]const u8) = .empty;
     try cflags.appendSlice(b.allocator, &.{
         "-std=c++17",
@@ -645,7 +589,7 @@ fn amxxCflags(b: *std.Build, target: std.Build.ResolvedTarget, optimise: std.bui
         });
     }
 
-    if (optimise == .ReleaseFast) {
+    if (optimise == .fast) {
         try cflags.appendSlice(b.allocator, &.{
             "-fomit-frame-pointer",        // free the frame-pointer register for general use
             "-funroll-loops",              // unroll hot loops to cut per-iteration branch overhead
@@ -679,7 +623,7 @@ fn buildHostUnitTests(b: *std.Build) !void {
         .name = "kz_global_api_tests",
         .root_module = b.createModule(.{
             .target = b.graph.host,
-            .optimize = .Debug,
+            .optimize = .debug,
         }),
     });
     test_exe.root_module.addIncludePath(b.path("src/kz_global_api/include"));
