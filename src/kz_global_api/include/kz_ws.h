@@ -50,6 +50,7 @@ extern std::unordered_map<int, WSMessageFunc> g_callback_map;
 
 extern kz::websocket g_websocket;
 extern std::atomic<WSState> g_websocket_state;
+extern std::atomic<uint64_t> g_ws_connection_epoch;
 extern kz::queue<log_entry> g_ws_log;
 extern kz::queue<std::shared_ptr<std::string>> g_outgoing_queue;
 extern kz::queue<std::function<void()>> g_incoming_queue;
@@ -74,12 +75,12 @@ struct retry_msg;
 extern retry_msg kz_ws_store_msg(int type, JSON_Value* data_val, kz::queue<log_entry>* log_queue = &g_ws_log);
 extern void kz_ws_build_msg(int type, JSON_Value* data_val, std::string& output, int64_t msg, kz::queue<log_entry>* log_queue = &g_ws_log);
 extern void kz_ws_queue_msg(std::shared_ptr<std::string> msg, int64_t msg_id);
-extern void kz_ws_send_msg(std::string& msg, int64_t msg_id);
+extern bool kz_ws_send_msg(std::string& msg, int64_t msg_id);
 
 extern void kz_ws_run_tasks(int max_jobs_per_frame);
 extern void kz_ws_register(int type, WSMessageFunc pfn);
-extern void kz_ws_event_client_connect(edict_t* pEntity);
-extern void kz_ws_event_client_disconnect(edict_t* pEntity);
+extern void kz_ws_event_client_connect(int id, bool nickname_changed = false);
+extern void kz_ws_event_client_disconnect(const char* steamid);
 extern void kz_ws_event_map_change(void);
 
 extern std::function<void()> kz_ws_ack_invalid(JSON_Object* obj);

@@ -11,6 +11,7 @@ static_assert(kz_playback_without_use(7, 32) == 7);
 #include <future>
 #include "kz_ws_protocol.h"
 #include "kz_run_state.h"
+#include "kz_player.h"
 #include "kz_upload_attempts.h"
 
 static_assert(!kz_run_accepts_events(KzRunState::Finalizing));
@@ -37,6 +38,52 @@ static_assert(!kz_ws_matches_ack(WSMsgOut::WANT_MAP_INFO, WSMsgIn::GET_REPLAY_AC
 extern int run_path_validate_tests(void);
 extern int run_krp_validate_tests(void);
 extern int run_replay_uid_tests(void);
+
+static int test_player_presence()
+{
+    int failures = 0;
+    auto expect = [&](bool ok) { if (!ok) ++failures; };
+    player_t player;
+    expect(!player.needs_join(1));
+    expect(player.disconnect(1).empty());
+
+    std::strcpy(player.steamid, "STEAM_0:1:42");
+    std::strcpy(player.steamid_short, "0142");
+    std::strcpy(player.nickname, "Runner");
+    expect(!player.needs_join(0));
+    expect(player.needs_join(1));
+    player.joined_epoch = 1;
+    player.no_submit.store(true);
+    expect(!player.needs_join(1));
+    expect(player.needs_join(1, true));
+    expect(!player.replaced_by("STEAM_0:1:42"));
+    expect(player.replaced_by("STEAM_0:0:5"));
+    expect(player.replaced_by(""));
+
+    // Map change followed by repeated drops of the same slot.
+    expect(player.disconnect(1) == "STEAM_0:1:42");
+    for (int i = 0; i < 10; ++i) expect(player.disconnect(1).empty());
+    expect(!player.steamid[0] && !player.nickname[0] && !player.steamid_short[0]);
+    expect(!player.no_submit.load() && !player.needs_join(1));
+
+    // A real rejoin is announced again. Only the current socket owns the leave.
+    std::strcpy(player.steamid, "STEAM_0:1:42");
+    expect(player.needs_join(1));
+    player.joined_epoch = 1;
+    expect(player.needs_join(2));
+    expect(player.disconnect(2).empty());
+    expect(!player.needs_join(2));
+
+    std::strcpy(player.steamid, "STEAM_0:0:5");
+    expect(player.needs_join(2));
+    player.joined_epoch = 2;
+    expect(!player.needs_join(2));
+    expect(player.disconnect(2) == "STEAM_0:0:5");
+    player.is_bot = true;
+    expect(!player.needs_join(2));
+    expect(player.disconnect(2).empty());
+    return failures;
+}
 
 static int test_upload_attempts()
 {
@@ -190,6 +237,7 @@ int main(void)
     failures += run_path_validate_tests();
     failures += run_krp_validate_tests();
     failures += run_replay_uid_tests();
+    failures += test_player_presence();
     failures += test_upload_attempts();
     failures += test_writer_idle_wake();
     failures += test_terminal_retry();
