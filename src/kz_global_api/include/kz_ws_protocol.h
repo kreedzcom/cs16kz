@@ -21,7 +21,7 @@ namespace WSMsgIn {
     constexpr int PLAYER_RECORDS = 104;
     constexpr int RECORD_ACK     = 105;
     constexpr int FILE_ACK       = 106;
-    constexpr int WR_BROADCAST   = 107;
+    // 107 is reserved. Global best times are broadcast via MAP_INFO.
     constexpr int GET_REPLAY_ACK = 108;
     constexpr int DEL_RECORD_NOTIFY = 109;
     constexpr int ERROR_MSG      = 199;

@@ -85,7 +85,7 @@ static cell AMX_NATIVE_CALL kz_api_get_map_details(AMX* amx, cell* params)
     }
     if (FStrEq(mapname, STRING(gpGlobals->mapname)) && g_current_map_info.updated)
     {
-        kz_call_map_info_forward(fwd, mapname, g_current_map_info.szWR_Pro, g_current_map_info.szWR_Noob, g_current_map_info.map_props, ARRAYSIZE(g_current_map_info.map_props));
+        kz_call_map_info_forward(fwd, mapname, g_current_map_info.szGlobalBestPro, g_current_map_info.szGlobalBestNub, g_current_map_info.map_props, ARRAYSIZE(g_current_map_info.map_props));
         return 1;
     }
 

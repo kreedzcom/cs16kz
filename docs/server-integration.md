@@ -2,7 +2,7 @@
 
 This guide is for **game server admins** who want to connect a Counter-Strike 1.6 Kreedz server to the **Kreedz global API** using the KZ Global API AMXX module.
 
-The module handles the heavy lifting (WebSocket connection, replay capture, uploads, map WR sync, cross-community bans, SR bot playback). **Your KZ gameplay plugin** must tell it when runs start, pause, checkpoint, finish, and so on. Without that integration, the module loads but **no global records are submitted**.
+The module handles the heavy lifting (WebSocket connection, replay capture, uploads, global best time updates, cross-community bans, SR bot playback). **Your KZ gameplay plugin** must tell it when runs start, pause, checkpoint, finish, and so on. Without that integration, the module loads but **no runs are submitted**.
 
 ---
 
@@ -11,7 +11,7 @@ The module handles the heavy lifting (WebSocket connection, replay capture, uplo
 Once set up correctly, your server can:
 
 - Submit **validated runs** (time + replay + checkpoint/gocheck counts) to the global leaderboard
-- Receive **map WR data** and spawn an **SR replay bot** on the current map
+- Receive **global best times for each map** and spawn an **SR replay bot** on the current map
 - Enforce **cross-community bans** when players join
 - Queue and retry uploads if the API is temporarily unavailable
 
@@ -193,9 +193,9 @@ The module exposes **Pawn natives** (see `addons/amxmodx/scripting/include/kz_gl
 
 **Pause:** On global API servers, pause is **forbidden by default** (`kz_api_allow_pause 0`). Your gameplay plugin must disable pause UI when the native returns `0`. If you enable pause for staging (`kz_api_allow_pause 1`), call `run_paused` / `run_unpaused` in sync with your in-game pause and exclude pause time from the finish timer. Coordinate the pause callbacks with the timer. The API validates replay structure and matches player, map, and checkpoint and gocheck counts. It does not derive elapsed time from the replay.
 
-**Map load / WR replay:** The module announces the current map (`MAP_CHANGE`) on map load and after reconnecting. Map announcements are connection state and use no durable queue entry. For a known map, the API returns `MAP_INFO` and the module requests a WR replay via `GET_REPLAY` when the local cache lacks a suitable replay. If the map has a pro WR, a cached nub replay is insufficient.
+**Map load / global best time replay:** The module announces the current map (`MAP_CHANGE`) on map load and after reconnecting. Map announcements are connection state and use no durable queue entry. For a known map, the API returns `MAP_INFO` and the module requests a global best time replay via `GET_REPLAY` when the local cache lacks a suitable replay. If the map has a pro global best time, a cached nub replay is insufficient.
 
-**Admin record deletion:** When the API broadcasts `DEL_RECORD_NOTIFY`, the module deletes the cached replay for that record UUID, discards responses and downloads for it that predate the notification, and clears a matching pending local upload. If the SR bot was playing the replay, it loads another eligible local replay or requests the WR.
+**Admin record deletion:** When the API broadcasts `DEL_RECORD_NOTIFY`, the module deletes the cached replay for that record UUID, discards responses and downloads for it that predate the notification, and clears a matching pending local upload. If the SR bot was playing the replay, it loads another eligible local replay or requests the global best time.
 
 **Reconnect:** After a WebSocket reconnect, pending record submissions and replay uploads are retried immediately. Missed broadcasts while offline are resynced on the next map load or reconnect `HELLO`/`MAP_INFO`.
 
@@ -216,13 +216,13 @@ These counts are sent with the record and checked against the replay. Missing or
 
 Always call `kz_api_run_started` **before** checkpoint/gocheck natives during a run.
 
-### Optional: map WR lookup
+### Optional: global best time lookup
 
 ```pawn
 kz_api_get_map_details(mapname[], "your_callback");
 ```
 
-Callback signature: `public your_callback(mapname[], wr_pro[], wr_noob[], map_props[3])`.
+Callback signature: `public your_callback(mapname[], global_best_pro[], global_best_nub[], map_props[3])`.
 
 ### Version check
 
@@ -244,7 +244,7 @@ Plugins that `#include <kz_global_api>` must match the loaded module version. A 
 - [ ] Pause disabled in gameplay plugin when `kz_api_allow_pause` is `0` (or natives return `0`)
 - [ ] Disconnect / death / reset calls `run_rejected`
 - [ ] Finish time on server matches what you expect on the global site
-- [ ] SR bot spawns after a valid WR replay is available (may take one accepted record on that map)
+- [ ] SR bot spawns after a valid global best time replay is available (may take one accepted record on that map)
 
 ---
 

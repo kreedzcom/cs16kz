@@ -10,7 +10,7 @@
  * Requests map details for a specific map.
  *
  * @note The handler function should follow this signature:
- * public handler(mapname[], wr_pro[], wr_noob[], map_props[3]);
+ * public handler(mapname[], global_best_pro[], global_best_nub[], map_props[3]);
  *
  * @note map_props[3] layout:
  * [0] = map type       (KZM_BHOP - KZM_SPECIAL)
@@ -79,7 +79,7 @@ native kz_api_run_checkpoint(id);
 native kz_api_run_gocheck(id);
 
 /**
- * Requests the WR replay for a map from the API (GET_REPLAY).
+ * Requests the global best time replay for a map from the API (GET_REPLAY).
  */
 native kz_api_get_replay(mapname[]);
 

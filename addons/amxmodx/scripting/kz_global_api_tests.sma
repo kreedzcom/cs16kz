@@ -27,7 +27,7 @@ public get_map_details(id, level, cid)
 
     return 1;
 }
-public map_details_handler(mapname[], wr_pro[], wr_noob[], map_props[3])
+public map_details_handler(mapname[], global_best_pro[], global_best_nub[], map_props[3])
 {
     new szType[32], szLength[32], szDifficulty[32];
 
@@ -41,8 +41,8 @@ public map_details_handler(mapname[], wr_pro[], wr_noob[], map_props[3])
     console_print(0, "[*] Map length:     %s (%d)",   szLength, map_props[1]);
     console_print(0, "[*] Map difficulty: %s (%d)",   szDifficulty, map_props[2]);
     console_print(0, "--------------------");
-    console_print(0, "[*] WR Noob:        %s",        wr_noob);
-    console_print(0, "[*] WR Pro:         %s",        wr_pro);
+    console_print(0, "[*] Global best time (Nub): %s",        global_best_nub);
+    console_print(0, "[*] Global best time (Pro): %s",        global_best_pro);
     console_print(0, "--------------------");
 }
 public cmd_start(id)

@@ -91,7 +91,7 @@ std::filesystem::path kz_pb_find_sr_replay(const char* mapname)
     {
         return {};
     }
-    if (g_current_map_info.updated && g_current_map_info.szWR_Pro[0] != '\0')
+    if (g_current_map_info.updated && g_current_map_info.szGlobalBestPro[0] != '\0')
     {
         uint8_t run_class = 0;
         uint32_t time_ms = 0;

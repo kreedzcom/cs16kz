@@ -8,8 +8,8 @@ import kotlinx.serialization.json.*
 import kz.global.api.db.tables.GameServersTable
 import kz.global.api.db.tables.MapRecordsTable
 import kz.global.api.db.tables.PluginVersionsTable
-import kz.global.api.db.tables.WorldRecordsTable
 import kz.global.api.domain.players.PlayerBanService
+import kz.global.api.domain.rankings.PublicRankings
 import kz.global.api.domain.records.RecordService
 import kz.global.api.domain.replays.FakeR2Client
 import kz.global.api.domain.replays.ReplayService
@@ -104,9 +104,11 @@ class NativeReplayContractTest {
         val storedTimes = transaction {
             MapRecordsTable.selectAll().associate { it[MapRecordsTable.localUid] to it[MapRecordsTable.timeMs] }
         }
+        val rankings = PublicRankings()
         for ((label, run) in listOf("pro" to pro, "nub" to nub)) {
             val expected = File(fixtures, "$label.krpz").readBytes()
-            assertTrue(r2.putCalls.any { (_, bytes) -> bytes.contentEquals(expected) })
+            val globalBestKey = assertNotNull(rankings.replayKey(run.mapName, label))
+            assertTrue(r2.putCalls.any { (key, bytes) -> key == globalBestKey && bytes.contentEquals(expected) })
             val body = Zstd.decompress(expected, Zstd.getFrameContentSize(expected).toInt())
             val header = ByteBuffer.wrap(body).order(ByteOrder.LITTLE_ENDIAN)
             assertEquals(2L, header.getLong(8))
@@ -117,7 +119,6 @@ class NativeReplayContractTest {
         transaction {
             assertEquals(2L, MapRecordsTable.selectAll().count())
             assertFalse(MapRecordsTable.selectAll().any { it[MapRecordsTable.replayR2Key] == interruptedStage })
-            assertEquals(setOf("pro", "nub"), WorldRecordsTable.selectAll().map { it[WorldRecordsTable.category] }.toSet())
         }
     }
 }

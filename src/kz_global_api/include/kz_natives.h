@@ -3,8 +3,8 @@
 
 typedef struct
 {
-    char szWR_Pro[128];
-    char szWR_Noob[128];
+    char szGlobalBestPro[128];
+    char szGlobalBestNub[128];
     int map_props[3];
     bool updated;
 } map_info_t;

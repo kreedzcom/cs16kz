@@ -81,9 +81,9 @@ static std::set<std::string> g_replay_fetch_pending;
 static std::set<std::string> g_replay_pro_upgrade_failed;
 static std::atomic_bool g_session_sync_pending{false};
 
-static bool kz_ws_map_has_pro_wr(void)
+static bool kz_ws_map_has_pro_global_best(void)
 {
-    return g_current_map_info.updated && g_current_map_info.szWR_Pro[0] != '\0';
+    return g_current_map_info.updated && g_current_map_info.szGlobalBestPro[0] != '\0';
 }
 
 static bool kz_ws_local_has_pro_replay(const char* mapname)
@@ -110,7 +110,7 @@ static bool kz_ws_local_replay_is_sufficient(const char* mapname)
     {
         return false;
     }
-    if (kz_ws_map_has_pro_wr())
+    if (kz_ws_map_has_pro_global_best())
     {
         return kz_ws_local_has_pro_replay(mapname);
     }
@@ -857,7 +857,7 @@ std::function<void()> kz_ws_ack_error(JSON_Object* obj)
                 {
                     return;
                 }
-                if (kz_ws_map_has_pro_wr() && !kz_ws_local_has_pro_replay(map.c_str()))
+                if (kz_ws_map_has_pro_global_best() && !kz_ws_local_has_pro_replay(map.c_str()))
                 {
                     g_replay_pro_upgrade_failed.insert(map);
                 }
@@ -923,25 +923,25 @@ std::function<void()> kz_ws_ack_map_info(JSON_Object* obj)
     char szMap[64];
     snprintf(szMap, sizeof(szMap), "%s", kz_json_dot_string(obj, "data.map_name"));
 
-    char szWR_Pro[128]  = {0};
-    char szWR_Noob[128] = {0};
+    char szGlobalBestPro[128] = {0};
+    char szGlobalBestNub[128] = {0};
 
-    const char* wr_pro_steamid = json_object_dotget_string(obj, "data.wr_pro_steamid");
-    double wr_pro_time_ms      = json_object_dotget_number(obj, "data.wr_pro_time_ms");
-    if (wr_pro_steamid && wr_pro_steamid[0])
+    const char* global_best_pro_steamid = json_object_dotget_string(obj, "data.global_best_pro_steamid");
+    const double global_best_pro_time_ms = json_object_dotget_number(obj, "data.global_best_pro_time_ms");
+    if (global_best_pro_steamid && global_best_pro_steamid[0])
     {
         char time_str[32];
-        kz_ws_format_time(time_str, sizeof(time_str), (int64_t)wr_pro_time_ms);
-        snprintf(szWR_Pro, sizeof(szWR_Pro), "%s (%s)", wr_pro_steamid, time_str);
+        kz_ws_format_time(time_str, sizeof(time_str), (int64_t)global_best_pro_time_ms);
+        snprintf(szGlobalBestPro, sizeof(szGlobalBestPro), "%s (%s)", global_best_pro_steamid, time_str);
     }
 
-    const char* wr_nub_steamid = json_object_dotget_string(obj, "data.wr_nub_steamid");
-    double wr_nub_time_ms      = json_object_dotget_number(obj, "data.wr_nub_time_ms");
-    if (wr_nub_steamid && wr_nub_steamid[0])
+    const char* global_best_nub_steamid = json_object_dotget_string(obj, "data.global_best_nub_steamid");
+    const double global_best_nub_time_ms = json_object_dotget_number(obj, "data.global_best_nub_time_ms");
+    if (global_best_nub_steamid && global_best_nub_steamid[0])
     {
         char time_str[32];
-        kz_ws_format_time(time_str, sizeof(time_str), (int64_t)wr_nub_time_ms);
-        snprintf(szWR_Noob, sizeof(szWR_Noob), "%s (%s)", wr_nub_steamid, time_str);
+        kz_ws_format_time(time_str, sizeof(time_str), (int64_t)global_best_nub_time_ms);
+        snprintf(szGlobalBestNub, sizeof(szGlobalBestNub), "%s (%s)", global_best_nub_steamid, time_str);
     }
 
     int map_props[3] = {-1, -1, -1};
@@ -959,11 +959,11 @@ std::function<void()> kz_ws_ack_map_info(JSON_Object* obj)
     }
 
     int64_t msg_id = (int64_t)json_object_get_number(obj, "msg_id");
-    return [szWR_Pro, szWR_Noob, szMap, map_props, msg_id]() mutable {
+    return [szGlobalBestPro, szGlobalBestNub, szMap, map_props, msg_id]() mutable {
         const int fwd = kz_api_take_map_callback(msg_id);
         if (fwd != -1)
         {
-            kz_call_map_info_forward(fwd, szMap, szWR_Pro, szWR_Noob, map_props, ARRAYSIZE(map_props));
+            kz_call_map_info_forward(fwd, szMap, szGlobalBestPro, szGlobalBestNub, map_props, ARRAYSIZE(map_props));
         }
         else if (FStrEq(szMap, STRING(gpGlobals->mapname)))
         {
@@ -971,8 +971,8 @@ std::function<void()> kz_ws_ack_map_info(JSON_Object* obj)
             g_current_map_info.map_props[1] = map_props[1];
             g_current_map_info.map_props[2] = map_props[2];
 
-            snprintf(g_current_map_info.szWR_Pro, sizeof(szWR_Pro), "%s", szWR_Pro);
-            snprintf(g_current_map_info.szWR_Noob, sizeof(szWR_Noob), "%s", szWR_Noob);
+            snprintf(g_current_map_info.szGlobalBestPro, sizeof(szGlobalBestPro), "%s", szGlobalBestPro);
+            snprintf(g_current_map_info.szGlobalBestNub, sizeof(szGlobalBestNub), "%s", szGlobalBestNub);
 
             g_current_map_info.updated = true;
 
@@ -1287,7 +1287,7 @@ std::function<void()> kz_ws_ack_get_replay(JSON_Object* obj)
             kz_ws_clear_replay_fetch_pending(mapname.c_str());
             return;
         }
-        if (kz_ws_map_has_pro_wr() && uid.compare(0, 2, "1_") == 0)
+        if (kz_ws_map_has_pro_global_best() && uid.compare(0, 2, "1_") == 0)
         {
             g_replay_pro_upgrade_failed.insert(mapname);
             kz_ws_clear_replay_fetch_pending(mapname.c_str());
