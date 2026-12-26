@@ -28,7 +28,6 @@ player_t g_players[33];
 int g_msg_teaminfo = -1;
 bool g_initialized = false;
 bool g_module_disabled = false;
-bool g_early_mapchange = false;
 float g_wait_after_load = 0.0f;
 
 bool kz_init_rehooks(void);
@@ -105,7 +104,6 @@ void FN_AMXX_ATTACH()
 void FN_AMXX_PLUGINSLOADED()
 {
     g_data_dir = std::filesystem::path("cstrike") / MF_GetLocalInfo("amxx_datadir", "addons/amxmodx/data");
-    g_early_mapchange = false;
     g_wait_after_load = 1.0f;
 
     if (!g_initialized)
@@ -254,7 +252,6 @@ int FN_CheckVisibility(const edict_t *entity, unsigned char *pset)
 }
 void FN_ChangeLevel(const char *s1, const char *s2)
 {
-    g_early_mapchange = true;
     if (g_initialized)
     {
         kz_rp_prune_replays(STRING(gpGlobals->mapname), nullptr, kz_replay_prune_reason::MapChange);
@@ -266,7 +263,6 @@ void FN_MessageBegin(int msg_dest, int msg_type, const float *pOrigin, edict_t *
 {
     if(msg_type == SVC_INTERMISSION)
     {
-        g_early_mapchange = true;
         if (g_initialized)
         {
             kz_rp_prune_replays(STRING(gpGlobals->mapname), nullptr, kz_replay_prune_reason::MapChange);
@@ -324,33 +320,51 @@ BOOL FN_ClientConnect_Post(edict_t *pEntity, const char *pszName, const char *ps
     }
     RETURN_META_VALUE(MRES_IGNORED, TRUE);
 }
+static void kz_drop_player(int id)
+{
+    player_t& player = g_players[id];
+    if (!player.is_bot) kz_rp_run_rejected(id, false);
+
+    const auto leaving = player.disconnect(g_ws_connection_epoch.load());
+    if (!leaving.empty()) kz_ws_event_client_disconnect(leaving.c_str());
+}
+
 void FN_ClientPutInServer_Post(edict_t* pEntity)
 {
-    int id = ENTINDEX(pEntity);
-    g_players[id].is_bot = MF_IsPlayerBot(id);
-
-    if (g_initialized && !g_players[id].is_bot)
+    const int id = ENTINDEX(pEntity);
+    if (!g_initialized || id <= 0 || id > gpGlobals->maxClients)
     {
+        RETURN_META(MRES_IGNORED);
+    }
+
+    player_t& player = g_players[id];
+    const bool is_bot = MF_IsPlayerBot(id);
+    const char* auth = is_bot ? "" : GETPLAYERAUTHID(pEntity);
+    if (!auth) auth = "";
+
+    // A replacement may reach PutInServer without a drop for the old occupant.
+    if (player.replaced_by(auth)) kz_drop_player(id);
+    player.is_bot = is_bot;
+    if (!is_bot)
+    {
+        const char* nickname = MF_GetPlayerName(id);
+        const bool nickname_changed = std::strcmp(player.nickname, nickname) != 0;
+        snprintf(player.nickname, sizeof(player.nickname), "%s", nickname);
+        snprintf(player.steamid, sizeof(player.steamid), "%s", auth);
+        snprintf(player.steamid_short, sizeof(player.steamid_short), "%s", auth);
+        remove_substring(player.steamid_short, "STEAM_");
+        remove_substring(player.steamid_short, ":");
+        remove_substring(player.steamid_short, ":");
+        if (!kz_ws_valid_replay_segment(player.steamid_short))
+        {
+            snprintf(player.steamid_short, sizeof(player.steamid_short), "p%d", id);
+        }
+
         for(size_t i = 0; kz_cvar_checks_enabled() && i < g_player_cvars_size; ++i)
         {
             CLIENT_COMMAND(pEntity, (char*)"%s %s\n", g_player_cvars[i].name, g_player_cvars[i].expected_value);
         }
-
-        const char* szAuth = GETPLAYERAUTHID(pEntity);
-
-        snprintf(g_players[id].nickname, sizeof(g_players[0].nickname), "%s", MF_GetPlayerName(id));
-        snprintf(g_players[id].steamid, sizeof(g_players[0].steamid), "%s", szAuth);
-
-        snprintf(g_players[id].steamid_short, sizeof(g_players[0].steamid_short), "%s", szAuth);
-        remove_substring(g_players[id].steamid_short, "STEAM_");
-        remove_substring(g_players[id].steamid_short, ":");
-        remove_substring(g_players[id].steamid_short, ":");
-        if (!kz_ws_valid_replay_segment(g_players[id].steamid_short))
-        {
-            snprintf(g_players[id].steamid_short, sizeof(g_players[0].steamid_short), "p%d", id);
-        }
-
-        kz_ws_event_client_connect(pEntity);
+        kz_ws_event_client_connect(id, nickname_changed);
     }
     RETURN_META(MRES_IGNORED);
 }
@@ -425,25 +439,7 @@ void KZ_SV_DropClient(edict_t* client)
     {
         return;
     }
-    if (g_players[id].is_bot)
-    {
-        return;
-    }
-
-    kz_rp_run_rejected(id, false);
-    kz_ws_event_client_disconnect(client);
-
-    if (g_early_mapchange)
-    {
-        return;
-    }
-
-    player_t& p        = g_players[id];
-    p.nickname[0]      = '\0';
-    p.steamid[0]       = '\0';
-    p.steamid_short[0] = '\0';
-    p.is_bot           = false;
-    p.no_submit.store(false, std::memory_order_relaxed);
+    kz_drop_player(id);
 }
 /***************************************************************************************************************/
 /***************************************************************************************************************/

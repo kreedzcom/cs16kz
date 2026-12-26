@@ -26,7 +26,6 @@
 #include <vector>
 
 extern bool g_initialized;
-extern bool g_early_mapchange;
 extern float g_wait_after_load;
 
 #define ACK_CHECK_MISSING(X) \
@@ -281,7 +280,6 @@ void kz_ws_on_map_loaded(bool force)
     g_replay_map_request_floor = g_latest_replay_request_id;
     g_replay_invalidations.clear();
 
-    g_early_mapchange = false;
     g_wait_after_load = 1.0f;
 
     kz_ws_clear_all_replay_fetch_pending();
@@ -661,7 +659,7 @@ void kz_ws_run_tasks(int max_tasks_per_frame)
         {
             if (!g_players[id].is_bot && MF_IsPlayerIngame(id))
             {
-                kz_ws_event_client_connect(INDEXENT(id));
+                kz_ws_event_client_connect(id);
             }
         }
     }
@@ -743,38 +741,26 @@ void kz_ws_register(int type, WSMessageFunc pfn)
 {
     g_callback_map[type] = pfn;
 }
-void kz_ws_event_client_connect(edict_t* pEntity)
+void kz_ws_event_client_connect(int id, bool nickname_changed)
 {
-    int id = indexOfEdict(pEntity);
-    if (!g_players[id].steamid[0])
-    {
-        return;
-    }
+    player_t& player = g_players[id];
+    const auto epoch = g_ws_connection_epoch.load();
+    if (!player.needs_join(epoch, nickname_changed)) return;
 
     JSON_Value* data_val = json_value_init_object();
     JSON_Object* data_obj = json_value_get_object(data_val);
-
-
-    json_object_set_string(data_obj, "nickname", g_players[id].nickname);
-    json_object_set_string(data_obj, "steamid",  g_players[id].steamid);
+    json_object_set_string(data_obj, "nickname", player.nickname);
+    json_object_set_string(data_obj, "steamid", player.steamid);
 
     std::string event;
     kz_ws_build_msg(WSMsgOut::PLAYER_JOIN, data_val, event, 0);
-    kz_ws_send_msg(event, 0);
+    if (kz_ws_send_msg(event, 0)) player.joined_epoch = epoch;
 }
-void kz_ws_event_client_disconnect(edict_t* pEntity)
+void kz_ws_event_client_disconnect(const char* steamid)
 {
-    int id = indexOfEdict(pEntity);
-    if (!g_players[id].steamid[0])
-    {
-        return;
-    }
-
     JSON_Value* data_val = json_value_init_object();
     JSON_Object* data_obj = json_value_get_object(data_val);
-
-
-    json_object_set_string(data_obj, "steamid", g_players[id].steamid);
+    json_object_set_string(data_obj, "steamid", steamid);
 
     std::string event;
     kz_ws_build_msg(WSMsgOut::PLAYER_LEAVE, data_val, event, 0);

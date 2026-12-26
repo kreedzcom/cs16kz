@@ -177,6 +177,8 @@ Clearing `kz_api_url` or `kz_api_token` disconnects the server and suspends reco
 
 ## KZ plugin integration
 
+**Player presence.** After the API accepts a new WebSocket connection, the module announces the players currently in game. Repeated callbacks for the same player and nickname on that connection are ignored. A nickname change can refresh the existing entry. A disconnect clears the slot even during a map change, so only the first drop sends a leave for that player. Bots are excluded.
+
 The module exposes **Pawn natives** (see `addons/amxmodx/scripting/include/kz_global_api.inc`). Your KZ plugin must `#include <kz_global_api>` and call them when gameplay events happen.
 
 ### Run lifecycle (all modes)

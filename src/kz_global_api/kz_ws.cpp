@@ -12,6 +12,7 @@
 std::unordered_map<int, WSMessageFunc> g_callback_map;
 kz::websocket g_websocket;
 std::atomic<WSState> g_websocket_state;
+std::atomic<uint64_t> g_ws_connection_epoch{0};
 
 kz::queue<log_entry> g_ws_log(64);
 kz::queue<std::shared_ptr<std::string>> g_outgoing_queue(64);
@@ -51,7 +52,7 @@ static void kz_ws_build_hello(std::string& out)
     kz_ws_build_msg(WSMsgOut::HELLO, data_val, out, 0);
 }
 
-static void kz_ws_send_text(const std::string& msg, int64_t msg_id);
+static bool kz_ws_send_text(const std::string& msg, int64_t msg_id);
 
 static void kz_ws_onmessage(const ix::WebSocketMessagePtr& msg)
 {
@@ -63,6 +64,7 @@ static void kz_ws_onmessage(const ix::WebSocketMessagePtr& msg)
             g_websocket.enableAutomaticReconnection();
             kz_storage_init();
             kz_log(&g_ws_log, "[WS] Connection established.");
+            ++g_ws_connection_epoch;
             g_websocket_state.store(WSState::Admitting);
 
             std::string hello;
@@ -300,20 +302,17 @@ void kz_ws_queue_msg(std::shared_ptr<std::string> msg, int64_t msg_id)
     }
     return;
 }
-void kz_ws_send_msg(std::string& msg, int64_t msg_id)
+bool kz_ws_send_msg(std::string& msg, int64_t msg_id)
 {
-    if (g_websocket_state.load() == WSState::Connected)
-    {
-        kz_ws_send_text(msg, msg_id);
-    }
+    return g_websocket_state.load() == WSState::Connected && kz_ws_send_text(msg, msg_id);
 }
 
-static void kz_ws_send_text(const std::string& msg, int64_t msg_id)
+static bool kz_ws_send_text(const std::string& msg, int64_t msg_id)
 {
     if(msg.empty())
     {
         kz_log(&g_ws_log, "[WS] Tried to send empty message.");
-        return;
+        return false;
     }
 
     ix::WebSocketSendInfo result = g_websocket.sendUtf8Text(msg);
@@ -325,4 +324,5 @@ static void kz_ws_send_text(const std::string& msg, int64_t msg_id)
     {
         kz_log(&g_ws_log, "[WS] Send: %s", msg.c_str());
     }
+    return result.success;
 }
